@@ -11,6 +11,7 @@ import com.fs.starfarer.api.campaign.econ.MonthlyReport;
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode;
 import com.fs.starfarer.api.impl.campaign.shared.SharedData;
 import com.fs.starfarer.api.util.Misc;
+import com.fs.starfarer.campaign.CampaignState;
 import com.fs.starfarer.campaign.econ.Economy;
 import com.fs.starfarer.campaign.econ.contract.ContractEconomy;
 import com.fs.starfarer.campaign.econ.contract.iter.MultiFrameTask;
@@ -25,7 +26,6 @@ import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 import data.kaysaar.aotd.tot.scripts.trade.models.AoTDFactionTradeData;
 import data.kaysaar.aotd.tot.scripts.trade.models.AoTDMarketData;
 import data.kaysaar.aotd.tot.scripts.trade.tasks.AoTDExternalTradeSolver;
-import data.kaysaar.aotd.tot.scripts.trade.tasks.AoTDFactionInternalTradeTask;
 import data.kaysaar.aotd.tot.ui.income.AoTDMonthlyTooltipCreator;
 
 import java.util.ArrayList;
@@ -38,6 +38,13 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
     private float untilNext;
     private int iterLeft;
     private int prevMonth;
+    private static final long FRAME_BUDGET_NANOS = 1_000_000L;
+    private transient int daysInScheduledMonth;
+    private transient long budgetFrame;
+    private transient long spentNanos;
+    private transient long baselineRevision;
+    private boolean monthEndRefreshPending;
+    private int pendingPreviousMonth;
 
     private transient AoTDEconomyPerformanceProfiler.StepProfile stepProfile;
     private transient AoTDEconomyPerformanceProfiler.RollingProfile rollingProfile;
@@ -109,7 +116,9 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
     }
 
     public void performBeforeMonthEnds(int prevMonth) {
-        try (AoTDCollectedProduction production = beginPlanSettlement()) {
+        try (AoTDEconomySemanticBaseline.Scope ignored = AoTDEconomySemanticBaseline.begin(
+                "economy.month-end-preparation", null, "month-end");
+             AoTDCollectedProduction production = beginPlanSettlement()) {
             performBeforeMonthEnds(prevMonth, production);
         }
     }
@@ -123,8 +132,9 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
         int eligible = 0;
         SectorSurplusConsumptionStats.getInstance().clear();
 
+        var history = AoTDSectorProductionDemandDataUtils.captureHistory();
         for (AoTDFactionTradeData tradeData : AoTDTradeManager.getInstance().getAllFactionTradeData().values()) {
-            tradeData.doEndOfMonthStuffForHistory(prevMonth);
+            tradeData.doEndOfMonthStuffForHistory(prevMonth, history);
         }
         if (profile) {
             long now = System.nanoTime();
@@ -136,19 +146,10 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
             // Rebuild balances before contracts and external allocation when trade orders changed.
             boolean tradeOrdersChanged = AoTDTradeDemandEvent.prepareForMonthlyAllocation();
             if (production != null) AoTDProductionLineManager.applyDuePlans(production);
-            if (tradeOrdersChanged) {
-                AoTDTradeManager manager = AoTDTradeManager.getInstance();
-                for (AoTDFactionTradeData tradeData : manager.getAllFactionTradeData().values()) {
-                    tradeData.reset();
-                }
-                for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
-                    manager.addMarket(market);
-                }
-                Map<String, MarketAPI> marketsById = AoTDFactionTradeData.snapshotMarketsById();
-                for (AoTDFactionTradeData tradeData : manager.getAllFactionTradeData().values()) {
-                    tradeData.computeInternalTrade(false, marketsById);
-                }
-                AoTDTradeContractManager.getInstance().invalidatePredictions();
+            if (tradeOrdersChanged || production != null) {
+                AoTDPostImmigrationTradeSnapshotTask updated = new AoTDPostImmigrationTradeSnapshotTask(
+                        AoTDEconomy.getInstance().getMarkets(), "month-end-orders");
+                while (!updated.isDone()) updated.doNextBatch();
             }
             if (profile) {
                 long now = System.nanoTime();
@@ -158,77 +159,80 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
 
             Map<String, MarketAPI> monthlyMarkets = AoTDFactionTradeData.snapshotMarketsById();
             AoTDIsolationUtils.prepareMarkets(monthlyMarkets.values());
-            for (AoTDFactionTradeData tradeData : AoTDTradeManager.getInstance().getAllFactionTradeData().values()) {
-                tradeData.computeInternalTrade(false, monthlyMarkets);
-            }
-            AoTDIsolationUtils.computeLocalTrade(monthlyMarkets);
-            AoTDTradeContractManager.getInstance().invalidatePredictions();
-            AoTDTradeContractManager.getInstance().runMonthlyContracts();
-            if (profile) {
-                long now = System.nanoTime();
-                phases[2] = now - last;
-                last = now;
-            }
-
-            // Build external index from remainingNet (post-internal, post-contract).
-            final AoTDSectorExternalIndex idx = new AoTDSectorExternalIndex();
-            for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
-                if (profile) marketCount++;
-                final AoTDFactionTradeData f = AoTDTradeManager.getInstance().getFactionTradeData(market.getFactionId());
-                final AoTDMarketData md = f.getTradeData().get(market.getId());
-                if (md == null) continue;
-
-                md.resetExternalResults();
-                if(!market.hasSpaceport()||market.getAccessibilityMod().computeEffective(0f)<=0f)continue;
-                idx.addMarket(market, md);
-                if (profile) eligible++;
-            }
-            if (profile) {
-                long now = System.nanoTime();
-                phases[3] = now - last;
-                last = now;
-            }
-
-            new AoTDExternalTradeSolver().runMonthEndExternalTrade(idx);
-            if (profile) {
-                long now = System.nanoTime();
-                phases[4] = now - last;
-                last = now;
-            }
-
-            final float durDays = 31;
-            for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
-                AoTDFactionTradeData f = AoTDTradeManager.getInstance().getFactionTradeData(market.getFactionId());
-                AoTDMarketData md = f.getTradeData().get(market.getId());
-                if (md == null) continue;
-                AoTDIndustryData.getInstance(market).applyEndOfMonthChange(market);
-                for (CommodityOnMarketAPI c : market.getAllCommodities()) {
-                    if (!(c instanceof AoTDCommodityOnMarket com)) continue;
-                    if (production != null && production.includes(market)) {
-                        com.getExcDefData().clearPreviousTradeModifiers();
-                    } else {
-                        com.getExcDefData().clearExternalTrade(com);
-                    }
-                    String commodityId = com.getId();
-                    int r = md.getRemainingNet(commodityId);
-
-                    int deficit = Math.max(0, -r);
-                    int excess = Math.max(0, r);
-
-                    com.getExcDefData().recordDemandForThisMonth(com);
-                    com.getExcDefData().applyExternalTrade(deficit, excess, durDays, com);
+            long monthEndToken = AoTDGlobalEconomyCoordinator.beginMonthEnd();
+            try {
+                AoTDFinishEconomyUpdateTask.settleMonthEnd();
+                AoTDIsolationUtils.computeLocalTrade(monthlyMarkets);
+                AoTDTradeContractManager.getInstance().invalidatePredictions();
+                AoTDTradeContractManager.getInstance().runMonthlyContracts();
+                if (profile) {
+                    long now = System.nanoTime();
+                    phases[2] = now - last;
+                    last = now;
                 }
-            }
-            if (profile) {
-                long now = System.nanoTime();
-                phases[5] = now - last;
-                last = now;
-            }
 
-            AshlibBaseEventManager events = AshlibBaseEventManager.getInstance();
-            for (int day = 1; day <= 2; day++) {
-                events.scheduleMinorEventTrigger(AoTDColonyDemandShockEvent.TRIGGER_ID, day,
-                        TradeVolatilitySettings.colonyShockAttemptsPerDay, TradeVolatilitySettings.colonyShockChance);
+                // Build external index from remainingNet (post-internal, post-contract).
+                final AoTDSectorExternalIndex idx = new AoTDSectorExternalIndex();
+                for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
+                    if (profile) marketCount++;
+                    final AoTDFactionTradeData f = AoTDTradeManager.getInstance().getFactionTradeData(market.getFactionId());
+                    final AoTDMarketData md = f.getTradeData().get(market.getId());
+                    if (md == null) continue;
+
+                    md.resetExternalResults();
+                    if(!market.hasSpaceport()||market.getAccessibilityMod().computeEffective(0f)<=0f)continue;
+                    idx.addMarket(market, md);
+                    if (profile) eligible++;
+                }
+                if (profile) {
+                    long now = System.nanoTime();
+                    phases[3] = now - last;
+                    last = now;
+                }
+
+                new AoTDExternalTradeSolver().runMonthEndExternalTrade(idx);
+                if (profile) {
+                    long now = System.nanoTime();
+                    phases[4] = now - last;
+                    last = now;
+                }
+
+                final float durDays = 31;
+                for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
+                    AoTDFactionTradeData f = AoTDTradeManager.getInstance().getFactionTradeData(market.getFactionId());
+                    AoTDMarketData md = f.getTradeData().get(market.getId());
+                    if (md == null) continue;
+                    AoTDIndustryData.getInstance(market).applyEndOfMonthChange(market);
+                    for (CommodityOnMarketAPI c : market.getAllCommodities()) {
+                        if (!(c instanceof AoTDCommodityOnMarket com)) continue;
+                        if (production != null && production.includes(market)) {
+                            com.getExcDefData().clearPreviousTradeModifiers();
+                        } else {
+                            com.getExcDefData().clearExternalTrade(com);
+                        }
+                        String commodityId = com.getId();
+                        int r = md.getRemainingNet(commodityId);
+
+                        int deficit = Math.max(0, -r);
+                        int excess = Math.max(0, r);
+
+                        com.getExcDefData().recordDemandForThisMonth(com);
+                        com.getExcDefData().applyExternalTrade(deficit, excess, durDays, com);
+                    }
+                }
+                if (profile) {
+                    long now = System.nanoTime();
+                    phases[5] = now - last;
+                    last = now;
+                }
+
+                AshlibBaseEventManager events = AshlibBaseEventManager.getInstance();
+                for (int day = 1; day <= 2; day++) {
+                    events.scheduleMinorEventTrigger(AoTDColonyDemandShockEvent.TRIGGER_ID, day,
+                            TradeVolatilitySettings.colonyShockAttemptsPerDay, TradeVolatilitySettings.colonyShockChance);
+                }
+            } finally {
+                AoTDGlobalEconomyCoordinator.endMonthEnd(monthEndToken);
             }
         } else {
             for (MarketAPI marketAPI : Global.getSector().getEconomy().getMarketsCopy()) {
@@ -256,29 +260,18 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
         if (state == ReachEconomyStepper.State.WAITING) {
             final int month = Global.getSector().getClock().getMonth();
             if (month != prevMonth) {
-                final int prevMonth = this.prevMonth;
+                pendingPreviousMonth = this.prevMonth;
                 this.prevMonth = month;
                 iterLeft = Economy.NUM_ITER_PER_MONTH;
 
-                final float daysInThisMonth = getNumDaysInCurrMonth() - Global.getSector().getClock().getDay();
+                daysInScheduledMonth = (int) getNumDaysInCurrMonth();
+                final float daysInThisMonth = daysInScheduledMonth - Global.getSector().getClock().getDay();
                 untilNext = daysInThisMonth / ((float) Economy.NUM_ITER_PER_MONTH + 0f);
-                elapsed = untilNext / 2f;
-                try (AoTDCollectedProduction production = beginPlanSettlement()) {
-                    performBeforeMonthEnds(prevMonth, production);
-                    AoTDTradeManager.endOfMonth = true;
-                    long endStarted = AoTDReachEconomy.PROFILE_NEXT_STEP ? System.nanoTime() : 0L;
-                    doEndOfStepStuff(Economy.NUM_ITER_PER_MONTH - 1);
-                    if (AoTDReachEconomy.PROFILE_NEXT_STEP) {
-                        Global.getLogger(AoTDEconomyReachStepper.class).info(String.format(java.util.Locale.ROOT,
-                                "AoTD monthEnd endStep=%.3fms", (System.nanoTime() - endStarted) / 1_000_000d));
-                    }
-                    long monthStarted = AoTDReachEconomy.PROFILE_NEXT_STEP ? System.nanoTime() : 0L;
-                    doEndOfMonthStuff();
-                    if (AoTDReachEconomy.PROFILE_NEXT_STEP) {
-                        Global.getLogger(AoTDEconomyReachStepper.class).info(String.format(java.util.Locale.ROOT,
-                                "AoTD monthEnd reportAndFinish=%.3fms", (System.nanoTime() - monthStarted) / 1_000_000d));
-                    }
-                }
+                elapsed = 0f;
+                AoTDGlobalEconomyCoordinator.flushDeliveredTimeForBoundary(AoTDGlobalEconomyCoordinator.BOUNDARY_MONTH_END);
+                monthEndRefreshPending = true;
+                state = ReachEconomyStepper.State.DOING_TASKS;
+                tasks = null;
             }
         }
 
@@ -294,40 +287,91 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
         }
 
         if (state == ReachEconomyStepper.State.DOING_TASKS) {
-            if (tasks == null) createTasks();
-            if (isDone()) return;
+            var clock = Global.getSector().getClock();
+            if (daysInScheduledMonth == 0) daysInScheduledMonth = (int) getNumDaysInCurrMonth();
+            boolean mustFinish = monthEndRefreshPending || iterLeft <= 0 || elapsed >= untilNext
+                    || clock.getMonth() != prevMonth || clock.getDay() >= daysInScheduledMonth;
+            if (!advanceScheduledTasks(mustFinish)) return;
 
-            final MultiFrameTask firstTask = (MultiFrameTask) tasks.get(0);
+            long postStarted = stepProfile != null ? System.nanoTime() : 0L;
+            if (monthEndRefreshPending) {
+                try (AoTDEconomySemanticBaseline.Scope ignored = AoTDEconomySemanticBaseline.begin(
+                        "economy.month-end-settlement", null, "month-end");
+                     AoTDCollectedProduction production = beginPlanSettlement()) {
+                    performBeforeMonthEnds(pendingPreviousMonth, production);
+                    AoTDTradeManager.endOfMonth = true;
+                    long endStarted = AoTDReachEconomy.PROFILE_NEXT_STEP ? System.nanoTime() : 0L;
+                    doEndOfStepStuff(Economy.NUM_ITER_PER_MONTH - 1);
+                    if (AoTDReachEconomy.PROFILE_NEXT_STEP) {
+                        Global.getLogger(AoTDEconomyReachStepper.class).info(String.format(java.util.Locale.ROOT,
+                                "AoTD monthEnd endStep=%.3fms", (System.nanoTime() - endStarted) / 1_000_000d));
+                    }
+                    long monthStarted = AoTDReachEconomy.PROFILE_NEXT_STEP ? System.nanoTime() : 0L;
+                    doEndOfMonthStuff();
+                    if (AoTDReachEconomy.PROFILE_NEXT_STEP) {
+                        Global.getLogger(AoTDEconomyReachStepper.class).info(String.format(java.util.Locale.ROOT,
+                                "AoTD monthEnd reportAndFinish=%.3fms", (System.nanoTime() - monthStarted) / 1_000_000d));
+                    }
+                }
+                monthEndRefreshPending = false;
+                elapsed = untilNext / 2f;
+            } else if (iterLeft > 0) {
+                doEndOfStepStuff(Economy.NUM_ITER_PER_MONTH - iterLeft - 1);
+            }
+            if (stepProfile != null) {
+                stepProfile.add(5, System.nanoTime() - postStarted);
+                stepProfile.log();
+                if (rollingProfile == null) rollingProfile = new AoTDEconomyPerformanceProfiler.RollingProfile();
+                rollingProfile.add(stepProfile);
+                stepProfile = null;
+            }
+            AoTDEconomySemanticBaseline.endEconomyRevision(baselineRevision, "iteration-complete");
+            baselineRevision = 0L;
+            state = ReachEconomyStepper.State.WAITING;
+        }
+    }
+
+    long taskTimeNanos() {
+        return System.nanoTime();
+    }
+
+    private boolean advanceScheduledTasks(boolean mustFinish) {
+        // RC9 increments this once on entry to CampaignState.advance, before its substep loop.
+        if (budgetFrame != CampaignState.frame) {
+            budgetFrame = CampaignState.frame;
+            spentNanos = 0;
+        }
+        if (!mustFinish && spentNanos >= FRAME_BUDGET_NANOS) return false;
+
+        long start = taskTimeNanos();
+        long allowance = FRAME_BUDGET_NANOS - spentNanos;
+        try {
+            if (tasks == null) createTasks();
+            if (isDone()) return false;
             if (stepProfile != null) stepProfile.nextFrame();
-            long started = stepProfile != null ? System.nanoTime() : 0L;
-            firstTask.advance(delta);
-            if (stepProfile != null) stepProfile.add(profileTaskIndex, System.nanoTime() - started);
-            if (firstTask.isDone()) {
+            do {
+                MultiFrameTask task = tasks.get(0);
+                long taskStart = stepProfile == null ? 0L : taskTimeNanos();
+                while (!task.isDone() && (mustFinish || taskTimeNanos() - start < allowance)) {
+                    task.doNextBatch();
+                }
+                if (stepProfile != null) stepProfile.add(profileTaskIndex, taskTimeNanos() - taskStart);
+                if (!task.isDone()) return false;
                 tasks.remove(0);
                 profileTaskIndex++;
-            }
-
-            if (isDone()) {
-                long postStarted = stepProfile != null ? System.nanoTime() : 0L;
-                if (iterLeft > 0) {
-                    doEndOfStepStuff(Economy.NUM_ITER_PER_MONTH - iterLeft - 1);
-                }
-                if (stepProfile != null) {
-                    stepProfile.add(5, System.nanoTime() - postStarted);
-                    stepProfile.log();
-                    if (rollingProfile == null) rollingProfile = new AoTDEconomyPerformanceProfiler.RollingProfile();
-                    rollingProfile.add(stepProfile);
-                    stepProfile = null;
-                }
-                state = ReachEconomyStepper.State.WAITING;
-            }
+                if (monthEndRefreshPending && profileTaskIndex == 2) profileTaskIndex++;
+            } while (mustFinish && !isDone());
+            return isDone();
+        } finally {
+            spentNanos += taskTimeNanos() - start;
         }
     }
 
     private void createTasks() {
         AoTDIsolationUtils.prepareMarkets(AoTDEconomy.getInstance().getMarkets());
+        baselineRevision = AoTDEconomySemanticBaseline.beginEconomyRevision("reach-stepper-iteration");
         tasks = new ArrayList<>();
-        final boolean iterationsDone = iterLeft <= 0;
+        final boolean iterationsDone = iterLeft <= 0 || monthEndRefreshPending;
         final MainWorkTask.EconWorkParams mainWork = new MainWorkTask.EconWorkParams();
         mainWork.withIncomeAndUpkeep = true;
         mainWork.withStockpileUpdate = iterationsDone;
@@ -335,8 +379,8 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
         final Economy mainEcon = (Economy) Global.getSector().getEconomy();
         tasks.add(new AoTdMainWorkTask2(econ.getMarkets(), econ, mainWork));
         tasks.add(new AoTDUpdateMarketAgainTask(mainEcon));
-        tasks.add(new ImmigrationTask(econ.getMarkets(), econ, false));
-        tasks.add(new AoTDFactionInternalTradeTask(mainEcon));
+        if (!monthEndRefreshPending) tasks.add(new ImmigrationTask(econ.getMarkets(), econ, false));
+        tasks.add(new AoTDPostImmigrationTradeSnapshotTask(econ.getMarkets(), monthEndRefreshPending ? "month-end" : "iteration"));
         tasks.add(new AoTDFinishEconomyUpdateTask(mainEcon));
 
         profileTaskIndex = 0;

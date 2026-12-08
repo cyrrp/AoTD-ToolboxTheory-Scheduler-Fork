@@ -2,7 +2,6 @@ package data.kaysaar.aotd.tot.scripts.commoditydata;
 
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
-import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -39,7 +38,7 @@ public final class AoTDCollectedProduction implements AutoCloseable {
                 data.collectedSupply = 0;
             }
         }
-        AoTDTradeManager.getInstance().addMarket(market);
+        // The month-end task publishes the complete set after all due orders have settled.
     }
 
     @Override

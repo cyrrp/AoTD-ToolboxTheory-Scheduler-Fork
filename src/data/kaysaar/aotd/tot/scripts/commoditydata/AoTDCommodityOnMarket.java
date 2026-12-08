@@ -26,13 +26,21 @@ public class AoTDCommodityOnMarket extends CommodityOnMarket {
     }
 
     public AoTDCommodityOnMarket(Market market, String commodityId) {
+        this(market, commodityId, true);
+    }
+
+    public static AoTDCommodityOnMarket createUnprepared(Market market, String commodityId) {
+        return new AoTDCommodityOnMarket(market, commodityId, false);
+    }
+
+    private AoTDCommodityOnMarket(Market market, String commodityId, boolean initializeValues) {
         super(market, commodityId);
         ReflectionUtilis.setPrivateVariableFromSuperclass("available", this, new AoTDAvailableStat(0f));
 
         ReflectionUtilis.setPrivateVariableFromSuperclass("supplyPrice", this, new EffectivePriceCalculator(this));
         ReflectionUtilis.setPrivateVariableFromSuperclass("demandPrice", this, new EffectivePriceCalculator(this));
 
-        getSupplyDemandData();
+        getAoTDAvailableStat().getSupplyDemandData(this, initializeValues);
     }
 
     public int stocks;
@@ -109,6 +117,14 @@ public class AoTDCommodityOnMarket extends CommodityOnMarket {
         return getAoTDAvailableStat().getSupplyDemandData(this);
     }
 
+    public AoTDSupplyDemandData peekSupplyDemandData() {
+        return getAoTDAvailableStat().peekSupplyDemandData();
+    }
+
+    public AoTDSupplyDemandData getSupplyDemandDataWithoutRefresh() {
+        return getAoTDAvailableStat().getSupplyDemandData(this, false);
+    }
+
     public boolean doesImport() {
         return getSupplyDemandData().getExport(this) < 0;
     }
@@ -167,7 +183,7 @@ public class AoTDCommodityOnMarket extends CommodityOnMarket {
         if (this.getPlayerDemandPriceMod() == null) {
             ReflectionUtilis.invokeMethodWithAutoProjection("playerDemandMod", this, new StatBonus());
         }
-        this.getSupplyDemandData().getEconSpec();
+        this.getSupplyDemandDataWithoutRefresh().getEconSpec();
 
 
         if (this.getPlayerSupplyPriceMod() == null) {
@@ -200,8 +216,7 @@ public class AoTDCommodityOnMarket extends CommodityOnMarket {
 
     @Override
     public void updateMaxSupplyAndDemand() {
-        supply = 0;
-        demand = 0;
+        AoTDSupplyDemandData data = getSupplyDemandDataWithoutRefresh();
         for (Industry industry : getMarket().getIndustries()) {
             this.setDemandLegal(industry.isDemandLegal(this));
         }
@@ -209,23 +224,45 @@ public class AoTDCommodityOnMarket extends CommodityOnMarket {
             this.getAvailableStat().setBaseValue(0f);
         }
 
-        this.getSupplyDemandData().updateSupplyDemandData(getMarket());
-        supply = getSupplyDemandData().getEconSpec().getCalculationScript().convertRawUnitsToSupply(getSupplyDemandData().getTotalRawUnitsFromSupply(), getMarket(), this.getSpec().getId());
-        demand = getSupplyDemandData().getEconSpec().getCalculationScript().convertRawUnitsToDemand(getSupplyDemandData().getTotalRawUnitsFromDemand(), getMarket(), this.getSpec().getId());
+        if (!data.tryUpdateSupplyDemandData(getMarket())) return;
+        int nextSupply = data.getEconSpec().getCalculationScript().convertRawUnitsToSupply(
+                data.getTotalRawUnitsFromSupply(), getMarket(), getSpec().getId());
+        int nextDemand = data.getEconSpec().getCalculationScript().convertRawUnitsToDemand(
+                data.getTotalRawUnitsFromDemand(), getMarket(), getSpec().getId());
+        supply = nextSupply;
+        demand = nextDemand;
     }
 
     @Override
     public float getUtilityOnMarket() {
-        if (!this.getSpec().isExotic()) return this.getSpec().getUtility();
-        MarketAPI var3 = AoTDEconomy.getInstance().getMarketThreadSave(this.getSpec().getOrigin());
-        if (var3 != null) {
-            float var1 = Economy.EXOTIC_UTILITY_MULT;
-            float var2 = Economy.RANGE_FOR_MAX_EXOTIC_DEMAND;
-            float var4 = Misc.getDistanceLY((var3.getLocation()), this.getMarket().getLocation());
-            float var5 = 1.0F + var1 * Math.min(var4 / var2, 1.0F);
-            return this.getSpec().getUtility() * var5;
+        CommoditySpecAPI spec = getSpec();
+        float baseUtility = spec.getUtility();
+
+        if (!spec.isExotic()) {
+            return baseUtility;
         }
-        return getSpec().getUtility();
+
+        AoTDEconomy economy = AoTDEconomy.getInstance();
+        MarketAPI originMarket = economy == null ? null : economy.getMarketThreadSave(spec.getOrigin());
+
+        float rangeForMaxExoticDemand = Economy.RANGE_FOR_MAX_EXOTIC_DEMAND;
+        float exoticUtilityMult = Economy.EXOTIC_UTILITY_MULT;
+
+        if (originMarket == null) {
+            return baseUtility * exoticUtilityMult;
+        }
+
+        float distanceFromOriginLY = Misc.getDistanceLY(
+                originMarket.getLocation(),
+                getMarket().getLocation());
+
+        float distanceUtilityMult = 1f
+                + exoticUtilityMult
+                        * Math.min(
+                                distanceFromOriginLY / rangeForMaxExoticDemand,
+                                1f);
+
+        return baseUtility * distanceUtilityMult;
     }
 
     @Override

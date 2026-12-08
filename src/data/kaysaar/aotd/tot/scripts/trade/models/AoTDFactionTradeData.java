@@ -9,7 +9,6 @@ import data.kaysaar.aotd.tot.scripts.trade.AoTDIsolationUtils;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDSectorProductionDemandDataUtils;
-import data.kaysaar.aotd.tot.scripts.economy.AoTDWorkerManager;
 import data.kaysaar.aotd.tot.scripts.trade.contracts.AoTDTradeContractManager;
 import data.kaysaar.aotd.tot.scripts.trade.history.FactionCycleProductionData;
 import data.kaysaar.aotd.tot.scripts.trade.history.FactionProductionData;
@@ -40,8 +39,7 @@ public class AoTDFactionTradeData {
     }
 
     public void removeMarket(MarketAPI market) {
-        if (tradeData.containsKey(market.getId())) {
-            tradeData.remove(market.getId());
+        if (market != null && removeMarketSnapshot(market.getId())) {
             computeInternalTrade(); // rebuild remainingNet
         }
     }
@@ -54,6 +52,10 @@ public class AoTDFactionTradeData {
     }
 
     public void doEndOfMonthStuffForHistory(int month) {
+        doEndOfMonthStuffForHistory(month, AoTDSectorProductionDemandDataUtils.captureHistory());
+    }
+
+    public void doEndOfMonthStuffForHistory(int month, AoTDSectorProductionDemandDataUtils.HistoryTotals history) {
         if (!hasSetStartingDate) {
             hasSetStartingDate = true;
             startingCycleOfData = Global.getSector().getClock().getCycle();
@@ -64,7 +66,7 @@ public class AoTDFactionTradeData {
                 FactionCycleProductionData productionData = new FactionCycleProductionData(faction);
 
                 this.cycleProductionData.put(startingCycleOfData, productionData);
-                productionData.doEndOfMonth(month);
+                productionData.doEndOfMonth(month, history);
             }
         } else {
             if (!cycleProductionData.containsKey(Global.getSector().getClock().getCycle())) {
@@ -72,7 +74,7 @@ public class AoTDFactionTradeData {
                 this.cycleProductionData.put(Global.getSector().getClock().getCycle(), productionData);
             }
             FactionCycleProductionData productionData = cycleProductionData.get(Global.getSector().getClock().getCycle());
-            productionData.doEndOfMonth(month);
+            productionData.doEndOfMonth(month, history);
         }
     }
 
@@ -179,8 +181,7 @@ public class AoTDFactionTradeData {
     }
 
     public void addMarket(MarketAPI market) {
-        tradeData.put(market.getId(), new AoTDMarketData(market));
-        // no cached flag anymore; computeInternalTrade is cheap enough and you call it once/month anyway
+        putMarketSnapshot(new AoTDMarketData(market));
     }
 
     public void reset() {
@@ -361,13 +362,38 @@ public class AoTDFactionTradeData {
     }
 
     public static void allocateInternalTrade(ArrayList<AoTDMarketData> eligibleMarkets) {
+        matchInternalTrade(eligibleMarkets, AoTDFactionTradeData::applyShipment);
+    }
+
+    private static void applyShipment(AoTDMarketData from, AoTDMarketData to, String id, int amount) {
+        from.addInternalSent(id, amount);
+        to.addInternalReceived(id, amount);
+    }
+
+    public record Shipment(AoTDMarketData from, AoTDMarketData to, String id, int amount) {
+        public void apply() { applyShipment(from, to, id, amount); }
+    }
+
+    @FunctionalInterface
+    private interface Match {
+        void accept(AoTDMarketData from, AoTDMarketData to, String id, int amount);
+    }
+
+    public void planInternalTrade(List<Shipment> shipments) {
+        ArrayList<AoTDMarketData> eligible = new ArrayList<>();
+        for (AoTDMarketData market : tradeData.values()) {
+            if (market.internalTradeEligible && !market.netProductionValues.isEmpty()) eligible.add(market);
+        }
+        matchInternalTrade(eligible, (from, to, id, amount) -> shipments.add(new Shipment(from, to, id, amount)));
+    }
+
+    private static void matchInternalTrade(ArrayList<AoTDMarketData> eligibleMarkets, Match match) {
         if (eligibleMarkets.size() <= 1) return;
         LinkedHashMap<String, CommodityBucket> buckets = new LinkedHashMap<>();
 
         // Preserve original first-seen commodity order independently of market priority.
         // Internal result maps expose this order to downstream consumers.
         for (AoTDMarketData md : eligibleMarkets) {
-            AoTDWorkerManager.checkpoint();
             for (Map.Entry<String, Integer> entry : md.netProductionValues.entrySet()) {
                 if (entry.getValue() != 0) {
                     buckets.computeIfAbsent(entry.getKey(), id -> new CommodityBucket());
@@ -380,7 +406,6 @@ public class AoTDFactionTradeData {
         eligibleMarkets.sort((a, b) -> Float.compare(b.weight, a.weight));
 
         for (AoTDMarketData md : eligibleMarkets) {
-            AoTDWorkerManager.checkpoint();
             for (Map.Entry<String, Integer> entry : md.netProductionValues.entrySet()) {
                 int net = entry.getValue();
                 if (net == 0) continue;
@@ -399,7 +424,6 @@ public class AoTDFactionTradeData {
         }
 
         for (Map.Entry<String, CommodityBucket> entry : buckets.entrySet()) {
-            AoTDWorkerManager.checkpoint();
             CommodityBucket bucket = entry.getValue();
 
             if (bucket.totalSupply <= 0 || bucket.totalNeed <= 0) continue;
@@ -423,8 +447,7 @@ public class AoTDFactionTradeData {
                     continue;
                 }
 
-                exporter.m.addInternalSent(commodityId, moved);
-                importer.m.addInternalReceived(commodityId, moved);
+                match.accept(exporter.m, importer.m, commodityId, moved);
 
                 exporter.amount -= moved;
                 importer.amount -= moved;
@@ -446,5 +469,18 @@ public class AoTDFactionTradeData {
     }
     public LinkedHashMap<String, AoTDMarketData> getTradeData() {
         return tradeData;
+    }
+
+
+    public void putMarketSnapshot(AoTDMarketData snapshot) {
+        if (snapshot != null && snapshot.marketId != null) {
+            tradeData.put(snapshot.marketId, snapshot);
+        }
+    }
+
+
+    /** Removes only the authoritative snapshot; settlement is a later phase. */
+    public boolean removeMarketSnapshot(String marketId) {
+        return marketId != null && tradeData.remove(marketId) != null;
     }
 }

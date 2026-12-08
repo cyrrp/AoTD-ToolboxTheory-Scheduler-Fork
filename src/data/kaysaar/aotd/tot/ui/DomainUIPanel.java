@@ -1,5 +1,8 @@
 package data.kaysaar.aotd.tot.ui;
 
+import com.fs.starfarer.campaign.econ.reach.MainWorkTask;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
+import data.kaysaar.aotd.tot.ui.production.ProductionLinesUI;
 import ashlib.data.plugins.coreui.CommandTabMemoryManager;
 import ashlib.data.plugins.coreui.CommandTabTracker;
 import ashlib.data.plugins.coreui.CommandUIPlugin;
@@ -10,30 +13,25 @@ import com.fs.graphics.util.Fader;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.input.InputEventAPI;
 import com.fs.starfarer.api.ui.*;
-import com.fs.starfarer.campaign.econ.reach.MainWorkTask;
 import data.kaysaar.aotd.tot.plugins.ReflectionUtilis;
-import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
 import data.kaysaar.aotd.tot.ui.core.EconomyTabListener;
 import data.kaysaar.aotd.tot.ui.economy.EconomyCommodityData;
 import data.kaysaar.aotd.tot.ui.economy.EconomyFactionIncome;
 import data.kaysaar.aotd.tot.ui.economy.EconomyTradeDealsData;
 import data.kaysaar.aotd.tot.ui.starsystems.StarSystemHoldingsUI;
 import data.kaysaar.aotd.tot.ui.warehouses.WarehouseSectionUI;
-import data.kaysaar.aotd.tot.ui.production.ProductionLinesUI;
-import org.lwjgl.input.Keyboard;
-
 import java.awt.*;
 import java.util.List;
 import java.util.Map;
+import org.lwjgl.input.Keyboard;
 
 public class DomainUIPanel extends CommandUIPlugin {
-    StarSystemHoldingsUI starSystemAndPlanetUI;
+    LazyUIPanel starSystemAndPlanetUI;
     Object original;
-    EconomyCommodityData economyCommodityData;
-    EconomyTradeDealsData economyTradeDealsData;
-    EconomyFactionIncome factionIncome;
-    WarehouseSectionUI warehouseSectionUI;
-    ProductionLinesUI productionLinesUI;
+    LazyUIPanel economyCommodityData;
+    LazyUIPanel economyTradeDealsData;
+    LazyUIPanel factionIncome;
+    LazyUIPanel warehouseSectionUI;
     public static boolean sentSignalForUpdate = false;
 
     public DomainUIPanel(float width, float height) {
@@ -60,11 +58,16 @@ public class DomainUIPanel extends CommandUIPlugin {
     }
 
     public void init(String panelToShowcase, Object data) {
-        original = ReflectionUtilis.invokeMethodWithAutoProjection("getColoniesPanel",data);
-        this.panelForPlugins = mainPanel.createCustomPanel(mainPanel.getPosition().getWidth(), mainPanel.getPosition().getHeight() - 45, null);
+        original = ReflectionUtilis.invokeMethodWithAutoProjection("getColoniesPanel", data);
+        this.panelForPlugins =
+                mainPanel.createCustomPanel(
+                        mainPanel.getPosition().getWidth(),
+                        mainPanel.getPosition().getHeight() - 45,
+                        null);
         if (!AshMisc.isStringValid(panelToShowcase)) {
             panelToShowcase = "star systems & colonies";
         }
+        currentlyChosen = null;
         createButtonsAndMainPanels();
         for (Map.Entry<ButtonAPI, CustomPanelAPI> buttons : panelMap.entrySet()) {
             if (buttons.getKey().getText().toLowerCase().contains(panelToShowcase)) {
@@ -72,48 +75,53 @@ public class DomainUIPanel extends CommandUIPlugin {
                 break;
             }
         }
+        if (currentlyChosen == null) {
+            for (ButtonAPI button : panelMap.keySet()) {
+                if (button.getText().equalsIgnoreCase("Star Systems & Colonies")) {
+                    currentlyChosen = button;
+                    break;
+                }
+            }
+        }
         for (CustomPanelAPI value : panelMap.values()) {
-            panelForPlugins.addComponent(value).inTL(0,0);
+            panelForPlugins.addComponent(value).inTL(0, 0);
         }
         if (currentlyChosen != null) {
             for (Map.Entry<ButtonAPI, CustomPanelAPI> entry : panelMap.entrySet()) {
-                Fader fader = (Fader) ReflectionUtilis.invokeMethodWithAutoProjection("getFader",entry.getValue());
-                if(entry.getKey().equals(currentlyChosen)) {
+                Fader fader =
+                        (Fader)
+                                ReflectionUtilis.invokeMethodWithAutoProjection(
+                                        "getFader", entry.getValue());
+                if (entry.getKey().equals(currentlyChosen)) {
                     fader.forceIn();
-                }
-                else{
+                } else {
                     fader.forceOut();
                 }
             }
         }
         this.mainPanel.addComponent(panelForPlugins).inTL(0, 35);
-        economyCommodityData.logCommodityDataIfSelected(panelMap.get(currentlyChosen));
     }
 
     public void clearUI(boolean clearMusic) {
-        ;
         panelMap.clear();
         mainPanel.removeComponent(panelForPlugins);
-
-
+        starSystemAndPlanetUI = null;
+        economyCommodityData = null;
+        economyTradeDealsData = null;
+        factionIncome = null;
+        warehouseSectionUI = null;
+        productionLinesUI = null;
+        currentlyChosen = null;
     }
 
     @Override
-    public void positionChanged(PositionAPI position) {
-
-    }
+    public void positionChanged(PositionAPI position) {}
 
     @Override
-    public void renderBelow(float alphaMult) {
-
-    }
+    public void renderBelow(float alphaMult) {}
 
     @Override
-    public void render(float alphaMult) {
-    }
-
-
-
+    public void render(float alphaMult) {}
 
     @Override
     public void processInput(List<InputEventAPI> events) {
@@ -124,21 +132,22 @@ public class DomainUIPanel extends CommandUIPlugin {
                     event.consume();
                 }
             }
-
         }
     }
 
     @Override
-    public void buttonPressed(Object buttonId) {
+    public void buttonPressed(Object buttonId) {}
 
+    @Override
+    public void advance(float amount) {
+        createPanelContentIfNeeded(currentlyChosen);
+        super.advance(amount);
     }
 
     @Override
-    public void playSound(Object data) {
-    }
+    public void playSound(Object data) {}
 
-    public void pauseSound() {
-    }
+    public void pauseSound() {}
 
     public void createButtonsAndMainPanels() {
         ButtonAPI research, customProd;
@@ -177,8 +186,9 @@ public class DomainUIPanel extends CommandUIPlugin {
         insertTradeDataPanel(tradeData);
         insertWarehouseUI(research);
         if (productionLinesUI == null) {
-            productionLinesUI = new ProductionLinesUI(panelForPlugins.getPosition().getWidth() - 5,
-                    panelForPlugins.getPosition().getHeight());
+            float width = panelForPlugins.getPosition().getWidth() - 5;
+            float height = panelForPlugins.getPosition().getHeight();
+            productionLinesUI = new LazyUIPanel(width, height, () -> new ProductionLinesUI(width, height));
         }
         panelMap.put(productionLines, productionLinesUI.getMainPanel());
         buttonPanel.addUIElement(buttonTooltip).inTL(0, 0);
@@ -186,41 +196,77 @@ public class DomainUIPanel extends CommandUIPlugin {
         mainPanel.addComponent(buttonPanel).inTL(0, 10);
 
     }
+
     @Override
     public void resetCurrentPlugin(ButtonAPI newButton) {
         super.resetCurrentPlugin(newButton);
-        economyCommodityData.logCommodityDataIfSelected(panelMap.get(newButton));
-        CommandTabMemoryManager.getInstance().getTabStates().put(getTabStateId(),newButton.getText().toLowerCase());
-        if(panelMap.get(newButton).getPlugin() instanceof ExtendedUIPanelPlugin plugin){
+        CommandTabMemoryManager.getInstance()
+                .getTabStates()
+                .put(getTabStateId(), newButton.getText().toLowerCase());
+        CustomPanelAPI selectedPanel = panelMap.get(newButton);
+        if (selectedPanel == null) {
+            return;
+        }
+        if (selectedPanel.getPlugin() instanceof LazyUIPanel lazyPanel) {
+            if (!lazyPanel.isInitialized()) {
+                lazyPanel.createUI();
+                EconomyCommodityData.logSelection(lazyPanel);
+                return;
+            }
+            ExtendedUIPanelPlugin plugin = lazyPanel.getDelegate();
 
-            if(panelMap.get(newButton).getPlugin() instanceof StarSystemHoldingsUI holdingsUI){
-
-                holdingsUI.table.dropDownButtons.forEach(x->{
-                    x.resetUI();
-                    x.createUI();
-                });
+            if (plugin instanceof StarSystemHoldingsUI holdingsUI) {
+                holdingsUI.table.dropDownButtons.forEach(
+                        x -> {
+                            x.resetUI();
+                            x.createUI();
+                        });
                 return;
             }
             plugin.createUI();
+            EconomyCommodityData.logSelection(lazyPanel);
         }
     }
+
+    private void createPanelContentIfNeeded(ButtonAPI button) {
+        CustomPanelAPI selectedPanel = panelMap.get(button);
+        if (selectedPanel != null && selectedPanel.getPlugin() instanceof LazyUIPanel lazyPanel) {
+            if (!lazyPanel.isInitialized()) {
+                lazyPanel.createUI();
+                EconomyCommodityData.logSelection(lazyPanel);
+            }
+        }
+    }
+
     private void insertStarSystemPanel(ButtonAPI tiedButton) {
         if (starSystemAndPlanetUI == null) {
-            starSystemAndPlanetUI = new StarSystemHoldingsUI(panelForPlugins.getPosition().getWidth()-5, panelForPlugins.getPosition().getHeight(),original);
+            float width = panelForPlugins.getPosition().getWidth() - 5;
+            float height = panelForPlugins.getPosition().getHeight();
+            starSystemAndPlanetUI =
+                    new LazyUIPanel(
+                            width, height, () -> new StarSystemHoldingsUI(width, height, original));
         }
 
         panelMap.put(tiedButton, starSystemAndPlanetUI.getMainPanel());
     }
+
     private void insertWarehouseUI(ButtonAPI tiedButton) {
         if (warehouseSectionUI == null) {
-            warehouseSectionUI = new WarehouseSectionUI(panelForPlugins.getPosition().getWidth()-5, panelForPlugins.getPosition().getHeight());
+            float width = panelForPlugins.getPosition().getWidth() - 5;
+            float height = panelForPlugins.getPosition().getHeight();
+            warehouseSectionUI =
+                    new LazyUIPanel(width, height, () -> new WarehouseSectionUI(width, height));
         }
 
         panelMap.put(tiedButton, warehouseSectionUI.getMainPanel());
     }
+
     private void insertCommDataPanel(ButtonAPI tiedButton) {
         if (economyCommodityData == null) {
-            economyCommodityData = new EconomyCommodityData(EconomyTabListener.WIDTH,EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            economyCommodityData =
+                    new LazyUIPanel(width, height, () -> new EconomyCommodityData(width, height));
         }
 
         panelMap.put(tiedButton, economyCommodityData.getMainPanel());
@@ -228,19 +274,27 @@ public class DomainUIPanel extends CommandUIPlugin {
 
     private void insertTradeDataPanel(ButtonAPI tiedButton) {
         if (economyTradeDealsData == null) {
-            economyTradeDealsData = new EconomyTradeDealsData(EconomyTabListener.WIDTH, EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            economyTradeDealsData =
+                    new LazyUIPanel(width, height, () -> new EconomyTradeDealsData(width, height));
         }
 
         panelMap.put(tiedButton, economyTradeDealsData.getMainPanel());
     }
+
     private void insertFactionIncome(ButtonAPI tiedButton) {
         if (factionIncome == null) {
-            factionIncome = new EconomyFactionIncome(EconomyTabListener.WIDTH, EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            factionIncome =
+                    new LazyUIPanel(width, height, () -> new EconomyFactionIncome(width, height));
         }
 
-        panelMap.put(tiedButton,factionIncome.getMainPanel());
+        panelMap.put(tiedButton, factionIncome.getMainPanel());
     }
-    public void playSound(ButtonAPI button) {
 
-    }
+    public void playSound(ButtonAPI button) {}
+
+    private LazyUIPanel productionLinesUI;
 }

@@ -1,5 +1,7 @@
 package data.kaysaar.aotd.tot.scripts.submarket.nex;
 
+import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDStockpileCalculator;
+import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDLocalResourcesTooltipSnapshot;
 import data.kaysaar.aotd.tot.strings.AoTDTradeTags;
 
 import com.fs.starfarer.api.Global;
@@ -10,15 +12,11 @@ import com.fs.starfarer.api.campaign.econ.MonthlyReport;
 import com.fs.starfarer.api.combat.MutableStat;
 import com.fs.starfarer.api.impl.campaign.ids.Strings;
 import com.fs.starfarer.api.impl.campaign.shared.SharedData;
-import com.fs.starfarer.api.impl.campaign.submarkets.LocalResourcesSubmarketPlugin;
-import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
 import com.fs.starfarer.api.util.Misc;
 import data.kaysaar.aotd.tot.misc.AoTDToolboxMisc;
-import data.kaysaar.aotd.tot.plugins.AoTDCommodityEconSpecManager;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityMarketData;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
-import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDOpenMarketPlugin;
 import exerelin.campaign.submarkets.Nex_LocalResourcesSubmarketPlugin;
 
 import java.util.*;
@@ -113,19 +111,8 @@ public class AoTDxNexLocalResourcesSubmarketPlugin extends Nex_LocalResourcesSub
     @Override
     public int getStockpileLimit(CommodityOnMarketAPI com) {
         if (com instanceof AoTDCommodityOnMarket commodity) {
-            int limit = commodity.getSupplyDemandData().getTotalRawUnitsFromDemand();
-            String cid = com.getId();
-            if (stockpilingBonus.containsKey(cid)) {
-                limit += AoTDCommodityEconSpecManager.getCargoAmountFromSupplyOrDemand((int) stockpilingBonus.get(cid).getModifiedValue(), true, cid);
-            }
-            //limit *= com.getMarket().getStockpileMult().getModifiedValue();
-            limit *= STOCKPILE_MAX_MONTHS;
-            int deficitCountered = (int) getDeficitCountered(commodity);
-
-            if (commodity.getExcDefData().getDeficit() - deficitCountered > 0) return 0;
-            if (limit < 0) limit = 0;
-            return limit;
-
+            return AoTDStockpileCalculator.getLocalResourcesLimit(commodity, commodity.getSupplyDemandData(),
+                    stockpilingBonus, (int) getDeficitCountered(commodity));
         } else {
             return super.getStockpileLimit(com);
         }
@@ -200,56 +187,20 @@ public class AoTDxNexLocalResourcesSubmarketPlugin extends Nex_LocalResourcesSub
         }
     }
 
+    @Override
     protected void createTooltipAfterDescription(TooltipMakerAPI tooltip, boolean expanded) {
-        List<CommodityOnMarketAPI> all = new ArrayList<CommodityOnMarketAPI>(market.getAllCommodities());
-
-        Collections.sort(all, new Comparator<CommodityOnMarketAPI>() {
-            public int compare(CommodityOnMarketAPI o1, CommodityOnMarketAPI o2) {
-                int limit1 = getStockpileLimit(o1);
-                int limit2 = getStockpileLimit(o2);
-                return limit2 - limit1;
-            }
-        });
-
-        float opad = 10f;
-
-        tooltip.beginGridFlipped(400f, 1, 70f, opad);
-        int j = 0;
-        for (CommodityOnMarketAPI com : all) {
-            if (com.isNonEcon()) continue;
-            if (com.getCommodity().isMeta() || com.getCommodity().hasTag(AoTDTradeTags.AOTD_CUSTOM_SUBMARKET_HANDLE)) continue;
-
-            if (!shouldHaveCommodity(com)) continue;
-
-            int limit = (int) Math.round(getStockpileLimit(com) * getStockpilingAddRateMult(com));
-            if (limit <= 0) continue;
-
-            tooltip.addToGrid(0, j++,
-                    com.getCommodity().getName(),
-                    Misc.getWithDGS(limit));
-            //Misc.getWithDGS(curr) + " / " + Misc.getWithDGS(limit));
-        }
-
-        tooltip.addPara("A portion of the resources produced by the colony will be made available here. " +
-                        "These resources can be extracted from the colony's economy for a cost equal to %s of their base value. " +
-                        "This cost will be deducted at the end of the month.", opad,
-                Misc.getHighlightColor(), "" + (int) Math.round(STOCKPILE_COST_MULT * 100f) + "%");
-
-        tooltip.addPara("These resources can also be used to counter temporary shortages, for a " +
-                        "cost equal to %s of their base value. If additional resources are placed here, they " +
-                        "will be used as well, at no cost.", opad,
-                Misc.getHighlightColor(), "" + (int) Math.round(STOCKPILE_SHORTAGE_COST_MULT * 100f) + "%");
-
-
-        tooltip.addSectionHeading("Stockpiled per month", market.getFaction().getBaseUIColor(), market.getFaction().getDarkUIColor(), Alignment.MID, opad);
-        if (j > 0) {
-            tooltip.addGrid(opad);
-
-            tooltip.addPara("Stockpiles are limited to %s the monthly rate.", opad,
-                    Misc.getHighlightColor(), "" + (int) STOCKPILE_MAX_MONTHS + Strings.X);
-        } else {
-            tooltip.addPara("No stockpiling.", opad);
-        }
+        AoTDLocalResourcesTooltipSnapshot.render(this, tooltip, this::getStockpileLimitForTooltip);
     }
 
+
+
+    private int getStockpileLimitForTooltip(CommodityOnMarketAPI commodity) {
+        if (commodity instanceof AoTDCommodityOnMarket aoTDCommodity) {
+            Integer snapshot =
+                    AoTDLocalResourcesTooltipSnapshot.peekAoTDStockpileLimit(
+                            aoTDCommodity, stockpilingBonus);
+            if (snapshot != null) return snapshot;
+        }
+        return getStockpileLimit(commodity);
+    }
 }

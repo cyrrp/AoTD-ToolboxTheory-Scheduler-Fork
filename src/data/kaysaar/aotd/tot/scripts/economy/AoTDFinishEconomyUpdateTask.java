@@ -1,229 +1,122 @@
 package data.kaysaar.aotd.tot.scripts.economy;
 
-import com.fs.starfarer.api.Global;
-import com.fs.starfarer.api.campaign.econ.EconomyAPI.EconomyUpdateListener;
-import com.fs.starfarer.api.campaign.econ.EconomyAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
+import data.kaysaar.aotd.tot.scripts.trade.AoTDIsolationUtils;
+import java.util.Map;
+import com.fs.starfarer.api.campaign.econ.EconomyAPI;
+import com.fs.starfarer.api.campaign.econ.EconomyAPI.EconomyUpdateListener;
 import com.fs.starfarer.api.impl.campaign.ids.Factions;
 import com.fs.starfarer.campaign.econ.Economy;
 import com.fs.starfarer.campaign.econ.reach.FinishEconomyUpdateTask;
-
-import data.kaysaar.aotd.tot.scripts.trade.AoTDIsolationUtils;
 import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 import data.kaysaar.aotd.tot.scripts.trade.models.AoTDFactionTradeData;
-
+import data.kaysaar.aotd.tot.scripts.trade.models.AoTDFactionTradeData.Shipment;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicLong;
 
+/** Match one faction at a time, then publish the whole settlement before invoking listeners. */
 public class AoTDFinishEconomyUpdateTask extends FinishEconomyUpdateTask {
     private final Economy economy;
-    private ArrayList<Future<?>> internalTradeFutures = new ArrayList<>();
-
-    private boolean done = false;
-    private transient boolean synchronousWait;
-    private transient boolean profile;
-    private transient boolean profileLogged;
-    private transient long profileStarted;
-    private transient long activeNanos;
-    private transient long submitNanos;
-    private transient long predictionsNanos;
-    private transient long listenersNanos;
-    private transient int factions;
-    private transient int workers;
-    private transient AtomicLong workerNanos;
-    private transient AtomicLong maxWorkerNanos;
-
-    /** UI caller: join workers instead of repeatedly polling isDone in a tight loop. */
-    public void runSynchronously() {
-        synchronousWait = true;
-        try {
-            while (!isDone()) doNextBatch();
-        } finally {
-            synchronousWait = false;
-        }
-    }
-
-    private void joinInternalTradeWorkers() {
-        for (Future<?> future : internalTradeFutures) {
-            if (future == null) continue;
-            try {
-                future.get();
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("AoTD UI economy update interrupted", ex);
-            } catch (ExecutionException ex) {
-                throw new IllegalStateException("AoTD internal trade worker failed", ex.getCause());
-            }
-        }
-    }
-
-    private boolean workersSubmitted = false;
-    private boolean workersFinished = false;
+    private transient AoTDRuntimeEpoch.Stamp epoch;
+    private transient List<AoTDFactionTradeData> factions;
+    private transient List<Shipment> shipments;
+    private long publication;
+    private int index;
+    private boolean done;
 
     public AoTDFinishEconomyUpdateTask(Economy economy) {
         super(economy);
         this.economy = economy;
-        profile = AoTDReachEconomy.PROFILE_NEXT_STEP;
-        if (profile) {
-            profileStarted = System.nanoTime();
-            workerNanos = new AtomicLong();
-            maxWorkerNanos = new AtomicLong();
-        }
+        epoch = AoTDRuntimeEpoch.captureBatch("internal-trade");
     }
 
-    public void doForPlayerOnly(){
-        long started = profile ? System.nanoTime() : 0L;
-        AoTDTradeManager.getInstance().getPlayerManager().computeInternalTrade(false);
-        if (profile) {
-            workerNanos.addAndGet(System.nanoTime() - started);
-            factions = 1;
-        }
-        refreshPlayerContractPredictionsOnMainThread();
-        notifyEconomyListeners();
-        if (profile) {
-            activeNanos += System.nanoTime() - started;
-            logTaskProfile("player");
-        }
+    public void doForPlayerOnly() {
+        while (!done) doNextBatch();
+    }
+
+    private void openCut() {
+        AoTDTradeManager manager = AoTDTradeManager.getInstance();
+        publication = manager.getLocalPublicationRevision();
+        factions = new ArrayList<>(manager.getAllFactionTradeData().values());
+        shipments = new ArrayList<>();
+        index = 0;
     }
 
     @Override
     public void doNextBatch() {
-        if (isDone()) return;
-        long started = profile ? System.nanoTime() : 0L;
-        try {
-            if (!AoTdMainWorkTask2.ENABLE_MULTITHREADED_VERSION) {
-                doSequential();
-            } else {
-                doMultithreaded();
-            }
-        } finally {
-            if (profile) {
-                activeNanos += System.nanoTime() - started;
-                if (done) logTaskProfile(AoTdMainWorkTask2.ENABLE_MULTITHREADED_VERSION ? "workers" : "sequential");
-            }
-        }
-    }
-
-    private void doSequential() {
-        final Map<String, MarketAPI> marketIndex = AoTDFactionTradeData.snapshotMarketsById();
-        for (AoTDFactionTradeData value : getFactionTradeDataSnapshot()) {
-            if (value == null) continue;
-            if (profile) factions++;
-            long started = profile ? System.nanoTime() : 0L;
-            value.computeInternalTrade(false, marketIndex);
-            if (profile) workerNanos.addAndGet(System.nanoTime() - started);
-        }
-        refreshPlayerContractPredictionsOnMainThread();
-        notifyEconomyListeners();
-        done = true;
-    }
-
-    private void doMultithreaded() {
-        if(internalTradeFutures == null) internalTradeFutures = new ArrayList<>();
-        if (!workersSubmitted) {
-            long started = profile ? System.nanoTime() : 0L;
-            submitInternalTradeWorkers();
-            if (profile) submitNanos += System.nanoTime() - started;
-            workersSubmitted = true;
+        if (done) return;
+        if (!AoTDRuntimeEpoch.isCurrent(epoch)) {
+            done = true;
             return;
         }
-
-        if (!workersFinished) {
-            if (synchronousWait) joinInternalTradeWorkers();
-            if (!areInternalTradeWorkersDone()) return;
-
-            workersFinished = true;
-            refreshPlayerContractPredictionsOnMainThread();
-            notifyEconomyListeners();
-            done = true;
+        AoTDTradeManager manager = AoTDTradeManager.getInstance();
+        if (factions == null) openCut();
+        if (publication != manager.getLocalPublicationRevision()) {
+            // A synchronous step published new inputs between frames. Finish on the current
+            // revision now so repeated UI activity cannot starve this scheduled settlement.
+            openCut();
+            while (index < factions.size()) factions.get(index++).planInternalTrade(shipments);
+        } else if (index < factions.size()) {
+            factions.get(index++).planInternalTrade(shipments);
+            return;
         }
+        if (!AoTDGlobalEconomyCoordinator.settle(manager, publication, shipments)) {
+            openCut();
+            return;
+        }
+        done = true;
+        factions = null;
+        shipments = null;
+        refreshPlayerContractPredictionsOnMainThread();
+        notifyEconomyListenersOnly(economy, "global-cut");
     }
 
-    private void submitInternalTradeWorkers() {
-        internalTradeFutures.clear();
-        final Map<String, MarketAPI> marketIndex = AoTDFactionTradeData.snapshotMarketsById();
-
-        for (AoTDFactionTradeData value : getFactionTradeDataSnapshot()) {
-            if (value == null) continue;
-            if (profile) factions++;
-            final Future<?> future = AoTDWorkerManager.submit("AoTD internal trade", () -> {
-                AoTDWorkerManager.checkpoint();
-                long started = profile ? System.nanoTime() : 0L;
-                try {
-                    value.computeInternalTrade(false, marketIndex);
-                } finally {
-                    if (profile && workerNanos != null) {
-                        long duration = System.nanoTime() - started;
-                        workerNanos.addAndGet(duration);
-                        maxWorkerNanos.accumulateAndGet(duration, Math::max);
-                    }
-                }
-                AoTDWorkerManager.checkpoint();
-            });
-            internalTradeFutures.add(future);
-            if (profile) workers++;
+    static void settleMonthEnd() {
+        AoTDTradeManager manager = AoTDTradeManager.getInstance();
+        long revision = manager.getLocalPublicationRevision();
+        List<Shipment> shipments = new ArrayList<>();
+        for (AoTDFactionTradeData faction : manager.getAllFactionTradeData().values()) {
+            faction.planInternalTrade(shipments);
         }
-
-        if (internalTradeFutures.isEmpty()) {
-            workersFinished = true;
-            refreshPlayerContractPredictionsOnMainThread();
-            notifyEconomyListeners();
-            done = true;
+        if (!manager.settleInternalTrade(revision, shipments)) {
+            throw new IllegalStateException("Trade inputs changed during monthly settlement");
         }
-    }
-
-    private boolean areInternalTradeWorkersDone() {
-        for (Future<?> future : internalTradeFutures) {
-            if (future != null && !future.isDone()) return false;
-        }
-        return true;
-    }
-
-    private ArrayList<AoTDFactionTradeData> getFactionTradeDataSnapshot() {
-        return new ArrayList<>(AoTDTradeManager.getInstance().getAllFactionTradeData().values());
     }
 
     private void refreshPlayerContractPredictionsOnMainThread() {
-        long started = profile ? System.nanoTime() : 0L;
-        final Map<String, MarketAPI> markets = AoTDFactionTradeData.snapshotMarketsById();
+        Map<String, MarketAPI> markets = AoTDFactionTradeData.snapshotMarketsById();
         AoTDIsolationUtils.prepareMarkets(markets.values());
         AoTDIsolationUtils.computeLocalTrade(markets);
         AoTDIsolationUtils.updateAvailability(markets.values());
-        final AoTDFactionTradeData playerTrade = AoTDTradeManager.getInstance().getFactionTradeData(Factions.PLAYER);
+        AoTDFactionTradeData playerTrade =
+                AoTDTradeManager.getInstance().getFactionTradeData(Factions.PLAYER);
         if (playerTrade != null) playerTrade.refreshContractPredictionsIfPlayerFaction();
-        if (profile) predictionsNanos += System.nanoTime() - started;
     }
 
-    private void notifyEconomyListeners() {
-        long started = profile ? System.nanoTime() : 0L;
-        final List<EconomyAPI.EconomyUpdateListener> listeners = new ArrayList<>(economy.getUpdateListeners());
-        for (EconomyUpdateListener listener : listeners) {
-            if (listener == null || listener.isEconomyListenerExpired()) {
-                economy.removeUpdateListener(listener);
-            } else {
+    /**
+     * Publishes the vanilla Economy.nextStep listener boundary without opening a new global
+     * internal-trade cut. UI-local refreshes use the last complete committed global cut and notify
+     * listeners exactly once.
+     */
+    public static void notifyEconomyListenersOnly(Economy economy, String context) {
+        if (economy == null) return;
+        try (AoTDEconomySemanticBaseline.Scope ignored =
+                AoTDEconomySemanticBaseline.begin(
+                        "finish-economy.notify-listeners", null, context)) {
+            List<EconomyAPI.EconomyUpdateListener> listeners =
+                    new ArrayList<>(economy.getUpdateListeners());
+            int notified = 0;
+            for (EconomyUpdateListener listener : listeners) {
+                if (listener == null) continue;
+                if (listener.isEconomyListenerExpired()) {
+                    economy.removeUpdateListener(listener);
+                    continue;
+                }
                 listener.economyUpdated();
+                notified++;
             }
+            AoTDEconomySemanticBaseline.operation("listener.economyUpdated", notified);
         }
-        if (profile) listenersNanos += System.nanoTime() - started;
-    }
-
-    private void logTaskProfile(String mode) {
-        if (!profile || profileLogged) return;
-        profileLogged = true;
-        Global.getLogger(AoTDFinishEconomyUpdateTask.class).info(String.format(Locale.ROOT,
-                "AoTD finishTask mode=%s factions=%d workers=%d multithread=%s " +
-                        "active=%.3fms elapsedWall=%.3fms submit=%.3fms workerCpuSum=%.3fms " +
-                        "slowestWorker=%.3fms predictions=%.3fms listeners=%.3fms",
-                mode, factions, workers, AoTdMainWorkTask2.ENABLE_MULTITHREADED_VERSION,
-                activeNanos / 1_000_000d, (System.nanoTime() - profileStarted) / 1_000_000d,
-                submitNanos / 1_000_000d, workerNanos.get() / 1_000_000d,
-                maxWorkerNanos.get() / 1_000_000d, predictionsNanos / 1_000_000d,
-                listenersNanos / 1_000_000d));
     }
 
     @Override

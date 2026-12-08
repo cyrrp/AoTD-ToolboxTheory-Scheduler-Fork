@@ -28,6 +28,13 @@ import java.util.Map;
 public class AoTDPreviewMarket {
     public static final String SKIPPED_CONDITIONS = "$aotd_preview_skipped_conditions";
 
+    private static final String PREVIEW_MARKET = "$aotd_toolbox_preview_market";
+
+    public static boolean isPreview(Object market) {
+        return market instanceof MarketAPI candidate
+                && candidate.getMemoryWithoutUpdate().getBoolean(PREVIEW_MARKET);
+    }
+
     public static MarketAPI getMarket() {
         Global.getSector().getMemoryWithoutUpdate().unset("$aotd_checkout_market");
         return createMarket();
@@ -39,6 +46,7 @@ public class AoTDPreviewMarket {
         MarketAPI market;
         do {
             market = Global.getFactory().createMarket("aotd_plan_preview", source.getName(), source.getSize());
+            market.getMemoryWithoutUpdate().set(PREVIEW_MARKET, true);
             market.setFactionId(source.getFactionId());
             market.setPrimaryEntity(source.getPrimaryEntity());
             market.setPlayerOwned(source.isPlayerOwned());
@@ -118,6 +126,7 @@ public class AoTDPreviewMarket {
 
     public static MarketAPI createMarket(boolean addTemporarySupply) {
         MarketAPI market = Global.getFactory().createMarket("to_delete", "TEst", 6);
+        market.getMemoryWithoutUpdate().set(PREVIEW_MARKET, true);
         StarSystemAPI system = new StarSystem("Example");
         SectorEntityToken entity = system.initNonStarCenter();
         market.setPrimaryEntity(entity);

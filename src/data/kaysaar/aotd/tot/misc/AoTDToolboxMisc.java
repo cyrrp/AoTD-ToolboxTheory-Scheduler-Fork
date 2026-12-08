@@ -404,6 +404,10 @@ public class AoTDToolboxMisc {
             }
         }
 
+        return getExpectedMonthlyNetIncomeFromMarket(market, totalExportIncome);
+    }
+
+    public static float getExpectedMonthlyNetIncomeFromMarket(MarketAPI market, double totalExportIncome) {
         double industryIncome = market.getIndustryIncome();
         double upkeep = market.getIndustryUpkeep();
 
@@ -466,6 +470,11 @@ public class AoTDToolboxMisc {
     }
 
     public static int getSpeculatedExportIncome(AoTDCommodityOnMarket com) {
+        return getSpeculatedExportIncome(com, null);
+    }
+
+    private static int getSpeculatedExportIncome(AoTDCommodityOnMarket com,
+            AoTDSectorProductionDemandDataUtils.OutsideDemand demand) {
         if (com == null || com.getMarket() == null || AoTDIsolationUtils.isIsolated(com.getMarket())) return 0;
         if (!com.isSupplyLegal() || !com.isDemandLegal()) return 0;
 
@@ -503,10 +512,12 @@ public class AoTDToolboxMisc {
 
         int externalPool = export - internalUnits - predictedContractUnits;
         if (externalPool < 0) externalPool = 0;
-        int producitonOutside = AoTDSectorProductionDemandDataUtils.getTotalEffectiveDemandFromSectorOutsideFromFactionIgnoreContracts(com.getSpec().getId(), market.getFactionId());
-        externalPool = Math.min(externalPool, producitonOutside);
+        int productionOutside = demand != null ? demand.outside(market.getFactionId())
+                : AoTDSectorProductionDemandDataUtils.getTotalEffectiveDemandFromSectorOutsideFromFactionIgnoreContracts(
+                        com.getSpec().getId(), market.getFactionId());
+        externalPool = Math.min(externalPool, productionOutside);
 
-        boolean hasOutsideDemand = producitonOutside>0;
+        boolean hasOutsideDemand = productionOutside>0;
 
         double externalIncome = 0.0;
         if (hasOutsideDemand && externalPool > 0) {
@@ -580,8 +591,29 @@ public class AoTDToolboxMisc {
     }
 
     public static int getExpectedMonthlyIncomeFromCommodity(AoTDCommodityOnMarket commodity) {
+        return getExpectedMonthlyIncomeFromCommodity(commodity, null);
+    }
+
+    public static int getExpectedMonthlyIncomeFromCommodity(AoTDCommodityOnMarket commodity,
+            AoTDSectorProductionDemandDataUtils.OutsideDemand demand) {
         if (commodity == null) return 0;
-        return getGuaranteedExportIncome(commodity) + getSpeculatedExportIncome(commodity) + getSpeculatedExportIncomeFromContracts(commodity);
+        return getGuaranteedExportIncome(commodity) + getSpeculatedExportIncome(commodity, demand)
+                + getSpeculatedExportIncomeFromContracts(commodity);
+    }
+
+    public static int getExpectedCommodityIncomeForFaction(String commodity, String factionId) {
+        List<MarketAPI> markets = Global.getSector().getEconomy().getMarketsCopy();
+        var outsideDemand = AoTDSectorProductionDemandDataUtils.captureOutsideDemand(commodity, markets);
+        boolean sectorWide = Factions.NEUTRAL.equals(factionId);
+        FactionAPI faction = Global.getSector().getFaction(factionId);
+        int earnings = 0;
+        for (MarketAPI market : markets) {
+            if (sectorWide || market.getFaction() == faction) {
+                earnings += getExpectedMonthlyIncomeFromCommodity(
+                        AoTDCommodityOnMarket.getComMarketInstanceSave(market, commodity), outsideDemand);
+            }
+        }
+        return earnings;
     }
 
     public static LinkedHashSet<FactionAPI> getFactionsInEconomy() {

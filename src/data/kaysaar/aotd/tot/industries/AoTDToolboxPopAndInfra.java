@@ -23,6 +23,7 @@ import com.fs.starfarer.campaign.econ.Market;
 import data.kaysaar.aotd.tot.grandwonders.GrandWonderManager;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomyRestoreCoordinator;
 import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 import data.kaysaar.aotd.tot.scripts.trade.models.AoTDMarketData;
 import data.kaysaar.aotd.tot.strings.AoTDMarketStats;
@@ -33,7 +34,7 @@ public class AoTDToolboxPopAndInfra extends PopulationAndInfrastructure {
     @Override
     public void doPostSaveRestore() {
         super.doPostSaveRestore();
-        AoTDEconomy.pruneCommoditiesThatMightAppear((Market) market);
+        AoTDEconomyRestoreCoordinator.recordMarketForRestore(market);
     }
 
     public Pair<String,Integer> getDeficitAmountPenalty(String commodity) {

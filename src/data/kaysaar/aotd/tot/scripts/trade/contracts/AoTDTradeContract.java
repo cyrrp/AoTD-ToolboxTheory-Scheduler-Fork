@@ -106,6 +106,15 @@ public class AoTDTradeContract implements Cloneable {
             return reqMonthly;
         }
 
+        // The boundary scan already has gross market totals and preceding player contract lines.
+        public int getReqMonthlyFromTotals(String commodity, String activeContract,
+                                           java.util.function.ToIntFunction<String> surplusBeforeContract) {
+            if (!isProductionPercentageMode || getClass() != TradeContractData.class
+                    || !commodity.equals(commodityId) || !activeContract.equals(contractId)) return getReqMonthly();
+            if (isSuspended) return 0;
+            return (int) Math.floor(surplusBeforeContract.applyAsInt(factionId) * attemptedAmountToTake);
+        }
+
         public float getCutFromBasePrice() {
             return cutFromBasePrice;
         }

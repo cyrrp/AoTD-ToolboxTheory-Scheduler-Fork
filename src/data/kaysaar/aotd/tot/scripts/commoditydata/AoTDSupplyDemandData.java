@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.scripts.commoditydata;
 
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.Industry;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
@@ -16,7 +17,6 @@ import data.kaysaar.aotd.tot.scripts.economy.AoTDIndustryData;
 import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -24,19 +24,37 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 public class AoTDSupplyDemandData {
-    public LinkedHashMap<String, MutableStat> demandUnitsFromIndustries = new LinkedHashMap<>();
-    public LinkedHashMap<String, MutableStat> supplyUnitsFromIndustries = new LinkedHashMap<>();
+    public transient LinkedHashMap<String, MutableStat> demandUnitsFromIndustries = new LinkedHashMap<>();
+    public transient LinkedHashMap<String, MutableStat> supplyUnitsFromIndustries = new LinkedHashMap<>();
     public String commodityID;
 
     public transient AoTDCommodityEconSpec ecSpec;
     public int supply, demand, available;
+    private static final Object PUBLICATION_LOCK = new Object();
+    private transient volatile long revision;
     private transient int batchDemandExceptPending;
     private transient LinkedHashMap<String,Float> filledRawDemandFromIndustries;
     private transient boolean industryAllocation;
+
+    private Object readResolve() {
+        discardDerivedIndustrySnapshot();
+        return this;
+    }
+
+    /** Retain the last complete totals, but release stats owned by pre-restore industries. */
+    public void discardDerivedIndustrySnapshot() {
+        synchronized (PUBLICATION_LOCK) {
+            revision++;
+            demandUnitsFromIndustries = new LinkedHashMap<>();
+            supplyUnitsFromIndustries = new LinkedHashMap<>();
+            batchDemandExceptPending = 0;
+            industryAllocation = false;
+            filledRawDemandFromIndustries = null;
+        }
+    }
 
     public void clearIndustryAllocation() {
         if(filledRawDemandFromIndustries == null)filledRawDemandFromIndustries = new LinkedHashMap<>();
@@ -103,26 +121,29 @@ public class AoTDSupplyDemandData {
         private final MarketUpdateScope previous;
         private final Map<MarketAPI, Set<AoTDSupplyDemandData>> refreshed = new IdentityHashMap<>();
         private boolean building;
+        private MarketAPI fullyPublishedMarket;
 
         private MarketUpdateScope(MarketUpdateScope previous) {
             this.previous = previous;
         }
 
-        private boolean refresh(MarketAPI market, AoTDSupplyDemandData data) {
-            if (building || !AoTDCommodityEconSpecManager.getListeners().isEmpty()) return false;
+        private RefreshStatus refresh(MarketAPI market, AoTDSupplyDemandData data) {
+            if (market == fullyPublishedMarket && refreshed.get(market).contains(data)) return RefreshStatus.READY;
+            if (building || !AoTDCommodityEconSpecManager.getListeners().isEmpty()) return null;
 
             Set<AoTDSupplyDemandData> values = refreshed.get(market);
             if (values == null) {
                 building = true;
                 try {
                     values = refreshMarket(market, false);
+                    if (values == null) return RefreshStatus.NOT_READY;
                     refreshed.put(market, values);
                 } finally {
                     building = false;
                 }
             }
 
-            return values.contains(data);
+            return values.contains(data) ? RefreshStatus.READY : null;
         }
 
         private boolean hasSnapshot(MarketAPI market, AoTDSupplyDemandData data) {
@@ -140,29 +161,92 @@ public class AoTDSupplyDemandData {
     }
 
     public static void updateSupplyDemandDataAcrossMarket(MarketAPI market) {
-        refreshMarket(market, true);
-
-        MarketUpdateScope scope = ACTIVE_UPDATE.get();
-        if (scope != null) scope.refreshed.remove(market);
+        tryUpdateSupplyDemandDataAcrossMarket(market);
     }
 
-    private static final class IndustryInput {
-        final MutableStat quantity;
+    public static RefreshStatus tryUpdateSupplyDemandDataAcrossMarket(MarketAPI market) {
+        return publishMarketSupplyDemand(market) < 0 ? RefreshStatus.NOT_READY : RefreshStatus.READY;
+    }
 
-        IndustryInput(MutableStat quantity) {
-            this.quantity = quantity;
+    /** Number of commodity revisions published atomically, or -1 during industry restore. */
+    public static int publishMarketSupplyDemand(MarketAPI market) {
+        MarketUpdateScope scope = ACTIVE_UPDATE.get();
+        if (scope != null) {
+            scope.refreshed.remove(market);
+            scope.fullyPublishedMarket = null;
+        }
+        Set<AoTDSupplyDemandData> published = refreshMarket(market, true);
+        if (published == null) return -1;
+        if (scope != null) {
+            scope.refreshed.put(market, published);
+            scope.fullyPublishedMarket = market;
+        }
+        return published.size();
+    }
+
+    public enum RefreshStatus { READY, NOT_READY }
+
+    /** Private next revision until the market pass commits all its prepared commodities. */
+    public static final class PreparedRefresh {
+        private final AoTDSupplyDemandData owner;
+        public final RefreshStatus status;
+        private final Map<String, Industry> industries;
+        private final LinkedHashMap<String, MutableStat> supplies = new LinkedHashMap<>();
+        private final LinkedHashMap<String, MutableStat> demands = new LinkedHashMap<>();
+        private int supply, demand, nonPendingDemand;
+        private boolean hasIndustryState;
+        private int netProduction;
+        private boolean tradeCandidate;
+        private final long previousRevision;
+
+        private PreparedRefresh(AoTDSupplyDemandData owner, Map<String, Industry> industries, RefreshStatus status) {
+            this.owner = owner;
+            previousRevision = owner.revision;
+            this.industries = industries;
+            this.status = status;
+        }
+
+        private void calculate(AoTDIndustryData industryData, AoTDBaseDemSupCalc sparseCalculator) {
+            hasIndustryState = industryData != null;
+            for (Map.Entry<String, MutableStat> entry : supplies.entrySet()) {
+                supply += AoTDIndustryAmounts.getProduction(industries.get(entry.getKey()), owner.commodityID,
+                        entry.getValue(), sparseCalculator != null ? sparseCalculator : owner.getEconSpec().getCalculationScript(), null);
+            }
+            for (Map.Entry<String, MutableStat> entry : demands.entrySet()) {
+                int units = AoTDIndustryAmounts.getDemand(industries.get(entry.getKey()), owner.commodityID,
+                        entry.getValue(), sparseCalculator != null ? sparseCalculator : owner.getEconSpec().getCalculationScript(), null);
+                demand += units;
+                if (industryData != null && !industryData.isPending(entry.getKey())) nonPendingDemand += units;
+            }
+            int totalSupply = owner.collectedSupply != null ? owner.collectedSupply
+                    : supply + owner.getTotalRawAdditionalProduction(null);
+            int totalDemand = demand + owner.getTotalRawAdditionalDemand(null);
+            netProduction = totalSupply - totalDemand;
+            tradeCandidate = totalSupply != 0 || totalDemand != 0;
         }
     }
 
-    private static final class CommodityInputs {
-        final AoTDSupplyDemandData data;
-        final AoTDBaseDemSupCalc calculator;
-        final Map<String, IndustryInput> supplies = new LinkedHashMap<>();
-        final Map<String, IndustryInput> demands = new LinkedHashMap<>();
+    public boolean commitPreparedRefresh(PreparedRefresh prepared) {
+        if (prepared.owner != this) throw new IllegalArgumentException("Wrong supply/demand owner");
+        synchronized (PUBLICATION_LOCK) {
+            if (prepared.status != RefreshStatus.READY || prepared.previousRevision != revision) return false;
+            publish(prepared);
+            return true;
+        }
+    }
 
-        CommodityInputs(AoTDSupplyDemandData data, AoTDBaseDemSupCalc calculator) {
-            this.data = data;
-            this.calculator = calculator;
+    private void publish(PreparedRefresh prepared) {
+        supplyUnitsFromIndustries = prepared.supplies;
+        demandUnitsFromIndustries = prepared.demands;
+        supply = prepared.supply;
+        demand = prepared.demand;
+        if (prepared.hasIndustryState) batchDemandExceptPending = prepared.nonPendingDemand;
+        revision++;
+    }
+
+    private static void finishPreparedRefresh(PreparedRefresh prepared) {
+        if (prepared.tradeCandidate) {
+            AoTDTradeManager.getInstance().recordPossibleCommodity(prepared.owner.commodityID);
         }
     }
 
@@ -177,9 +261,9 @@ public class AoTDSupplyDemandData {
     }
 
     private static void addCommodity(CommodityOnMarketAPI commodity,
-                                     Map<String, CommodityInputs> inputs,
+                                     Map<String, PreparedRefresh> inputs,
                                      List<AoTDSupplyDemandData> fallback,
-                                     boolean includeFallback) {
+                                     boolean includeFallback, Map<String, Industry> industries) {
         if (!(commodity instanceof AoTDCommodityOnMarket aotd)) return;
 
         AoTDSupplyDemandData existing = aotd.getAoTDAvailableStat().getSupplyDemandDataIfInitialized();
@@ -190,7 +274,7 @@ public class AoTDSupplyDemandData {
         AoTDBaseDemSupCalc calculator = spec.getCalculationScript();
 
         if (supportsSparseUpdate(calculator)) {
-            inputs.put(commodity.getId(), new CommodityInputs(dataWithoutRefresh(aotd), calculator));
+            inputs.put(commodity.getId(), new PreparedRefresh(dataWithoutRefresh(aotd), industries, RefreshStatus.READY));
         } else if (includeFallback) {
             fallback.add(dataWithoutRefresh(aotd));
         }
@@ -201,80 +285,65 @@ public class AoTDSupplyDemandData {
             return Collections.emptySet();
         }
 
-        Map<String, CommodityInputs> inputs = new LinkedHashMap<>();
+        long dirtyGeneration = MarketRegistry.getMarketDirtyGeneration(market);
+        Map<String, PreparedRefresh> inputs = new LinkedHashMap<>();
         List<AoTDSupplyDemandData> fallback = new ArrayList<>();
         Set<String> known = new LinkedHashSet<>();
 
+        Map<String, Industry> firstIndustry = new LinkedHashMap<>();
         for (CommodityOnMarketAPI commodity : new ArrayList<>(market.getAllCommodities())) {
             known.add(commodity.getId());
-            addCommodity(commodity, inputs, fallback, includeFallback);
+            addCommodity(commodity, inputs, fallback, includeFallback, firstIndustry);
         }
 
         AoTDIndustryData industryData = AoTDIndustryData.getInstance(market);
-        Map<String, Industry> firstIndustry = new LinkedHashMap<>();
 
         for (Industry industry : market.getIndustries()) {
             firstIndustry.putIfAbsent(industry.getId(), industry);
-
-            collectInputs(market, industry, industry.getAllSupply(), true, known, inputs, fallback, includeFallback);
-            collectInputs(market, industry, getDemandEntries(industry, industryData.isPending(industry.getId())), false, known, inputs, fallback, includeFallback);
-            if(industry instanceof AoTDBaseIndustry ind){
-                collectExactInputs(market,ind,ind.getExactProduction(),true,known,inputs,fallback,includeFallback);
-                collectExactInputs(market,ind,ind.getExactDemand(),false,known,inputs,fallback,includeFallback);
+            // Core restores the backing industry maps one industry at a time.
+            Collection<MutableCommodityQuantity> supplyEntries;
+            Collection<MutableCommodityQuantity> demandEntries;
+            try {
+                supplyEntries = industry.getAllSupply();
+                demandEntries = getDemandEntries(industry, industryData.isPending(industry.getId()));
+            } catch (NullPointerException unavailableIndustryMaps) {
+                return null;
             }
+            if (!collectInputs(market, industry, supplyEntries, true, known, inputs, fallback, includeFallback, firstIndustry)
+                    || !collectInputs(market, industry, demandEntries, false, known, inputs, fallback, includeFallback, firstIndustry)) {
+                return null;
+            }
+            if (industry instanceof AoTDBaseIndustry exact) {
+                if (!collectExactInputs(market, exact, exact.getExactProduction(), true, known, inputs, fallback, includeFallback, firstIndustry)
+                        || !collectExactInputs(market, exact, exact.getExactDemand(), false, known, inputs, fallback, includeFallback, firstIndustry)) {
+                    return null;
+                }
+            }
+        }
+
+        List<PreparedRefresh> revisions = new ArrayList<>(inputs.values());
+        for (PreparedRefresh revision : revisions) revision.calculate(industryData, revision.owner.getEconSpec().getCalculationScript());
+        for (AoTDSupplyDemandData data : fallback) {
+            PreparedRefresh revision = data.prepareSupplyDemandData(market, true);
+            if (revision.status == RefreshStatus.NOT_READY) return null;
+            revisions.add(revision);
         }
 
         Set<AoTDSupplyDemandData> updated = Collections.newSetFromMap(new IdentityHashMap<>());
-
-        for (CommodityInputs input : inputs.values()) {
-            int newSupply = 0;
-            int newDemand = 0;
-            int nonPendingDemand = 0;
-
-            for (Map.Entry<String, IndustryInput> entry : input.supplies.entrySet()) {
-                newSupply += AoTDIndustryAmounts.getProduction(firstIndustry.get(entry.getKey()),input.data.commodityID,
-                        entry.getValue().quantity,input.calculator,null);
+        if (dirtyGeneration != MarketRegistry.getMarketDirtyGeneration(market)) return null;
+        boolean amountsChanged = false;
+        synchronized (PUBLICATION_LOCK) {
+            for (PreparedRefresh revision : revisions) {
+                if (revision.previousRevision != revision.owner.revision) return null;
             }
-
-            for (Map.Entry<String, IndustryInput> entry : input.demands.entrySet()) {
-                int raw = AoTDIndustryAmounts.getDemand(firstIndustry.get(entry.getKey()),input.data.commodityID,
-                        entry.getValue().quantity,input.calculator,null);
-
-                newDemand += raw;
-
-                if (!industryData.isPending(entry.getKey())) {
-                    nonPendingDemand += raw;
-                }
-            }
-
-            input.data.supplyUnitsFromIndustries.clear();
-            input.data.demandUnitsFromIndustries.clear();
-
-            for (Map.Entry<String, IndustryInput> entry : input.supplies.entrySet()) {
-                input.data.supplyUnitsFromIndustries.put(entry.getKey(), entry.getValue().quantity);
-            }
-
-            for (Map.Entry<String, IndustryInput> entry : input.demands.entrySet()) {
-                input.data.demandUnitsFromIndustries.put(entry.getKey(), entry.getValue().quantity);
-            }
-
-            input.data.supply = newSupply;
-            input.data.demand = newDemand;
-            input.data.batchDemandExceptPending = nonPendingDemand;
-
-            if (input.data.getTotalRawUnitsFromSupply() != 0 || input.data.getTotalRawUnitsFromDemand() != 0) {
-                AoTDTradeManager.getInstance().getPossibleCommoditiesDemandedOrSupplied().add(input.data.commodityID);
-            }
-
-            updated.add(input.data);
-        }
-
-        if (includeFallback) {
-            for (AoTDSupplyDemandData data : fallback) {
-                data.updateSupplyDemandDataIndividually(market);
+            for (PreparedRefresh revision : revisions) {
+                amountsChanged |= revision.owner.supply != revision.supply || revision.owner.demand != revision.demand;
+                revision.owner.publish(revision);
+                updated.add(revision.owner);
             }
         }
-
+        if (amountsChanged) MarketRegistry.publishedAmountsChanged(market);
+        for (PreparedRefresh revision : revisions) finishPreparedRefresh(revision);
         return updated;
     }
 
@@ -288,133 +357,102 @@ public class AoTDSupplyDemandData {
         return industry.getAllDemand();
     }
 
-    private static void collectInputs(MarketAPI market,
+    private static boolean collectInputs(MarketAPI market,
                                       Industry industry,
                                       Collection<MutableCommodityQuantity> entries,
                                       boolean supply,
                                       Set<String> known,
-                                      Map<String, CommodityInputs> inputs,
+                                      Map<String, PreparedRefresh> inputs,
                                       List<AoTDSupplyDemandData> fallback,
-                                      boolean includeFallback) {
+                                      boolean includeFallback, Map<String, Industry> industries) {
+        if (entries == null) return false;
         for (MutableCommodityQuantity entry : entries) {
+            if (entry == null || entry.getQuantity() == null) return false;
             if (entry.getQuantity().isUnmodified() && entry.getQuantity().getBaseValue() == 0f) continue;
             String id = entry.getCommodityId();
 
             if (known.add(id)) {
-                addCommodity(market.getCommodityData(id), inputs, fallback, includeFallback);
+                addCommodity(market.getCommodityData(id), inputs, fallback, includeFallback, industries);
             }
 
-            CommodityInputs input = inputs.get(id);
+            PreparedRefresh input = inputs.get(id);
             if (input == null) continue;
 
-            Map<String, IndustryInput> target = supply ? input.supplies : input.demands;
-            target.put(industry.getId(), new IndustryInput(entry.getQuantity()));
+            Map<String, MutableStat> target = supply ? input.supplies : input.demands;
+            target.put(industry.getId(), entry.getQuantity());
         }
+        return true;
     }
 
-    private static void collectExactInputs(MarketAPI market,AoTDBaseIndustry industry,Map<String,MutableStat> entries,
-                                           boolean supply,Set<String> known,Map<String,CommodityInputs> inputs,
-                                           List<AoTDSupplyDemandData> fallback,boolean includeFallback) {
+    private static boolean collectExactInputs(MarketAPI market,AoTDBaseIndustry industry,Map<String,MutableStat> entries,
+                                           boolean supply,Set<String> known,Map<String, PreparedRefresh> inputs,
+                                           List<AoTDSupplyDemandData> fallback,boolean includeFallback, Map<String, Industry> industries) {
+        if (entries == null) return false;
         for (Map.Entry<String,MutableStat> entry : entries.entrySet()) {
+            if (entry.getValue() == null) return false;
             String id = entry.getKey();
-            if(known.add(id))addCommodity(market.getCommodityData(id),inputs,fallback,includeFallback);
-            CommodityInputs input = inputs.get(id);
+            if(known.add(id))addCommodity(market.getCommodityData(id),inputs,fallback,includeFallback, industries);
+            PreparedRefresh input = inputs.get(id);
             if(input == null)continue;
-            (supply ? input.supplies : input.demands).put(industry.getId(),new IndustryInput(entry.getValue()));
+            (supply ? input.supplies : input.demands).put(industry.getId(),entry.getValue());
         }
+        return true;
     }
 
     public void updateSupplyDemandData(MarketAPI market) {
+        tryUpdateSupplyDemandData(market);
+    }
+
+    boolean tryUpdateSupplyDemandData(MarketAPI market) {
         MarketUpdateScope scope = ACTIVE_UPDATE.get();
-        if (scope != null && scope.refresh(market, this)) return;
-        updateSupplyDemandDataIndividually(market);
+        if (scope != null) {
+            RefreshStatus batch = scope.refresh(market, this);
+            if (batch != null) return batch == RefreshStatus.READY;
+        }
+        PreparedRefresh prepared = prepareSupplyDemandData(market);
+        boolean amountsChanged = supply != prepared.supply || demand != prepared.demand;
+        if (!commitPreparedRefresh(prepared)) return false;
+        if (amountsChanged) MarketRegistry.publishedAmountsChanged(market);
+        finishPreparedRefresh(prepared);
+        return true;
+    }
+    private transient ArrayList<Industry> stagingIndustries;
+
+    public PreparedRefresh prepareSupplyDemandData(MarketAPI market) {
+        return prepareSupplyDemandData(market, false);
     }
 
-    private void updateSupplyDemandDataIndividually(MarketAPI market) {
-        String[] ids;
-        MutableStat[] demands;
-        MutableStat[] supplies;
-        int count = 0;
-
+    /** Capture ordered live quantities before invoking any calculation scripts. */
+    public PreparedRefresh prepareSupplyDemandData(MarketAPI market, boolean includePendingState) {
+        ArrayList<Industry> snapshot = stagingIndustries;
+        stagingIndustries = null;
+        if (snapshot == null) snapshot = new ArrayList<>();
         try {
-            Collection<Industry> industries = market.getIndustries();
-            int capacity = industries.size();
-
-            ids = new String[capacity];
-            demands = new MutableStat[capacity];
-            supplies = new MutableStat[capacity];
-
-            for (Industry industry : industries) {
-                if (count == ids.length) {
-                    int size = Math.max(4, count * 2);
-                    ids = Arrays.copyOf(ids, size);
-                    demands = Arrays.copyOf(demands, size);
-                    supplies = Arrays.copyOf(supplies, size);
+            Map<String, Industry> industries = new LinkedHashMap<>();
+            PreparedRefresh revision = new PreparedRefresh(this, industries, RefreshStatus.READY);
+            snapshot.addAll(market.getIndustries());
+            for (Industry industry : snapshot) {
+                String id = industry.getId();
+                MutableStat demandStat;
+                MutableStat supplyStat;
+                try {
+                    demandStat = industry instanceof AoTDBaseIndustry exact && exact.hasExactDemand(commodityID)
+                            ? exact.getExactDemand().get(commodityID) : industry.getDemand(commodityID).getQuantity();
+                    supplyStat = industry instanceof AoTDBaseIndustry exact && exact.hasExactProduction(commodityID)
+                            ? exact.getExactProduction().get(commodityID) : industry.getSupply(commodityID).getQuantity();
+                } catch (NullPointerException unavailableIndustryMaps) {
+                    return new PreparedRefresh(this, industries, RefreshStatus.NOT_READY);
                 }
-
-                ids[count] = industry.getId();
-                demands[count] = industry instanceof AoTDBaseIndustry ind && ind.hasExactDemand(commodityID)
-                        ? ind.getExactDemand().get(commodityID) : industry.getDemand(commodityID).getQuantity();
-                supplies[count] = industry instanceof AoTDBaseIndustry ind && ind.hasExactProduction(commodityID)
-                        ? ind.getExactProduction().get(commodityID) : industry.getSupply(commodityID).getQuantity();
-                count++;
+                if (demandStat == null || supplyStat == null) return new PreparedRefresh(this, industries, RefreshStatus.NOT_READY);
+                industries.putIfAbsent(id, industry);
+                revision.demands.put(id, demandStat);
+                revision.supplies.put(id, supplyStat);
             }
-        } catch (Exception e) {
-            return;
-        }
-
-        supply = 0;
-        demand = 0;
-
-        replaceOrderedValues(demandUnitsFromIndustries, ids, demands, count);
-        replaceOrderedValues(supplyUnitsFromIndustries, ids, supplies, count);
-
-        for (Map.Entry<String, MutableStat> entry : supplyUnitsFromIndustries.entrySet()) {
-            supply += AoTDIndustryAmounts.getProduction(market.getIndustry(entry.getKey()),commodityID,
-                    entry.getValue(),getEconSpec().getCalculationScript(),null);
-        }
-
-        for (Map.Entry<String, MutableStat> entry : demandUnitsFromIndustries.entrySet()) {
-            demand += AoTDIndustryAmounts.getDemand(market.getIndustry(entry.getKey()),commodityID,
-                    entry.getValue(),getEconSpec().getCalculationScript(),null);
-        }
-
-        if (getTotalRawUnitsFromSupply() != 0 || getTotalRawUnitsFromDemand() != 0) {
-            AoTDTradeManager.getInstance().getPossibleCommoditiesDemandedOrSupplied().add(commodityID);
-        }
-    }
-
-    private static void replaceOrderedValues(LinkedHashMap<String, MutableStat> target,
-                                             String[] ids,
-                                             MutableStat[] values,
-                                             int count) {
-        boolean sameOrder = target.size() == count;
-
-        if (sameOrder) {
-            int i = 0;
-
-            for (String key : target.keySet()) {
-                if (!Objects.equals(key, ids[i++])) {
-                    sameOrder = false;
-                    break;
-                }
-            }
-        }
-
-        if (!sameOrder) {
-            target.clear();
-
-            for (int i = 0; i < count; i++) {
-                target.put(ids[i], values[i]);
-            }
-
-            return;
-        }
-
-        int i = 0;
-
-        for (Map.Entry<String, MutableStat> entry : target.entrySet()) {
-            entry.setValue(values[i++]);
+            revision.calculate(includePendingState ? AoTDIndustryData.getInstance(market) : null, null);
+            return revision;
+        } finally {
+            snapshot.clear();
+            stagingIndustries = snapshot;
         }
     }
 
@@ -468,7 +506,7 @@ public class AoTDSupplyDemandData {
     public int getTotalRawAdditionalDemand(MarketAPI market) {
         int total = 0;
 
-        for (MutableStat.StatMod mod : additionalDemand.getFlatMods().values()) {
+        for (MutableStat.StatMod mod : additionalDemand.flatModifiers()) {
             total += getRawAdditionalDemand(mod, market);
         }
 
@@ -497,7 +535,7 @@ public class AoTDSupplyDemandData {
     public int getTotalRawAdditionalProduction(MarketAPI market) {
         int total = 0;
 
-        for (MutableStat.StatMod mod : additionalProduction.getFlatMods().values()) {
+        for (MutableStat.StatMod mod : additionalProduction.flatModifiers()) {
             total += getRawAdditionalProduction(mod, market);
         }
 
@@ -589,5 +627,148 @@ public class AoTDSupplyDemandData {
 
         fillAdditionalDemand(remainingCargo,market,false);
         return available;
+    }
+
+    // RC9 getAllDemand/getAllSupply filter by modified value. This hides suppressed demand
+    // and production whose raw multiplier is zero; the per-id accessors also insert on a miss.
+    private static final java.lang.invoke.VarHandle BASE_DEMAND;
+    static {
+        try {
+            BASE_DEMAND = java.lang.invoke.MethodHandles.privateLookupIn(BaseIndustry.class,
+                    java.lang.invoke.MethodHandles.lookup()).findVarHandle(BaseIndustry.class, "demand", Map.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, MutableCommodityQuantity> quantities(BaseIndustry industry, boolean supply) {
+        return supply ? industry.getSupply() : (Map<String, MutableCommodityQuantity>) BASE_DEMAND.get(industry);
+    }
+
+    private static void collectTradeEntries(Industry industry, boolean supply, Map<String, PreparedRefresh> rows) {
+        Collection<MutableCommodityQuantity> entries = industry instanceof BaseIndustry base
+                ? quantities(base, supply).values() : supply ? industry.getAllSupply() : industry.getAllDemand();
+        String industryId = industry.getId();
+        for (MutableCommodityQuantity entry : entries) {
+            PreparedRefresh row = rows.get(entry.getCommodityId());
+            if (row == null) continue;
+            MutableStat stat = entry.getQuantity();
+            if (stat.isUnmodified() && stat.getBaseValue() == 0f) continue;
+            (supply ? row.supplies : row.demands).put(industryId, stat);
+        }
+        if (industry instanceof AoTDBaseIndustry exact) {
+            var amounts = supply ? exact.getExactProduction() : exact.getExactDemand();
+            for (var entry : amounts.entrySet()) {
+                PreparedRefresh row = rows.get(entry.getKey());
+                if (row != null) (supply ? row.supplies : row.demands).put(industryId, entry.getValue());
+            }
+        }
+    }
+
+    private static MutableStat tradeQuantity(Industry industry, String id, boolean supply) {
+        if (industry instanceof AoTDBaseIndustry exact) {
+            if (supply && exact.hasExactProduction(id)) return exact.getExactProduction().get(id);
+            if (!supply && exact.hasExactDemand(id)) return exact.getExactDemand().get(id);
+        }
+        if (industry instanceof BaseIndustry base) {
+            if (!quantities(base, supply).containsKey(id)) return new MutableStat(0f);
+            return (supply ? industry.getSupply(id) : industry.getDemand(id)).getQuantity();
+        }
+        for (MutableCommodityQuantity entry : supply ? industry.getAllSupply() : industry.getAllDemand()) {
+            if (id.equals(entry.getCommodityId())) return entry.getQuantity();
+        }
+        return new MutableStat(0f);
+    }
+
+    private int captureWithCallbacks(MarketAPI market) {
+        Map<String, Industry> industries = new LinkedHashMap<>();
+        PreparedRefresh row = new PreparedRefresh(this, industries, RefreshStatus.READY);
+        for (Industry industry : new ArrayList<>(market.getIndustries())) {
+            String id = industry.getId();
+            industries.putIfAbsent(id, industry);
+            row.demands.put(id, tradeQuantity(industry, commodityID, false));
+            row.supplies.put(id, tradeQuantity(industry, commodityID, true));
+        }
+        row.calculate(null, null);
+        return row.netProduction;
+    }
+
+    public static LinkedHashMap<String, Integer> captureTradeNet(MarketAPI market) {
+        LinkedHashMap<String, Integer> result = new LinkedHashMap<>();
+        Map<String, Industry> industries = new LinkedHashMap<>();
+        Map<String, PreparedRefresh> rows = new LinkedHashMap<>();
+        List<AoTDCommodityOnMarket> callbackTail = new ArrayList<>();
+        boolean callbacks = !AoTDCommodityEconSpecManager.getListeners().isEmpty();
+        for (CommodityOnMarketAPI commodity : market.getAllCommodities()) {
+            if (!(commodity instanceof AoTDCommodityOnMarket local)) continue;
+            if (!callbacks) {
+                AoTDSupplyDemandData data = local.getAoTDAvailableStat().tradeInputs(local);
+                AoTDCommodityEconSpec spec = data.getEconSpec();
+                String script = spec.calculationScript;
+                if (spec.getClass() == AoTDCommodityEconSpec.class
+                        && (AoTDBaseDemSupCalc.class.getName().equals(script)
+                        || AoTDExponentialSupDemCalc.class.getName().equals(script))
+                        && supportsSparseUpdate(spec.getCalculationScript())) {
+                    rows.put(local.getId(), new PreparedRefresh(data, industries, RefreshStatus.READY));
+                    continue;
+                }
+                callbacks = true;
+            }
+            callbackTail.add(local);
+        }
+
+        if (!rows.isEmpty()) {
+            for (Industry industry : market.getIndustries()) {
+                if (industries.putIfAbsent(industry.getId(), industry) != null) {
+                    // Dense preparation uses the first industry object and the last stats for a repeated ID.
+                    // Preserve that ordering even while a market's industry list is being rebuilt.
+                    for (PreparedRefresh row : rows.values()) {
+                        int net = row.owner.captureWithCallbacks(market);
+                        if (net != 0) result.put(row.owner.commodityID, net);
+                    }
+                    rows.clear();
+                    break;
+                }
+                collectTradeEntries(industry, true, rows);
+                collectTradeEntries(industry, false, rows);
+            }
+            for (PreparedRefresh row : rows.values()) {
+                row.calculate(null, row.owner.getEconSpec().getCalculationScript());
+                if (row.netProduction != 0) result.put(row.owner.commodityID, row.netProduction);
+            }
+        }
+        // An extension can observe zero inputs and change a later commodity or industry.
+        // Capture at each original callback boundary, supply first, with detached zeros for misses.
+        for (AoTDCommodityOnMarket local : callbackTail) {
+            AoTDSupplyDemandData data = local.getAoTDAvailableStat().tradeInputs(local);
+            int net = data.captureWithCallbacks(market);
+            if (net != 0) result.put(local.getId(), net);
+        }
+        return result;
+    }
+
+    /** Capture post-immigration live amounts without publishing a supply/demand revision. */
+    public int computeRawNetForTradeSnapshot(MarketAPI market) {
+        PreparedRefresh inputs = prepareSupplyDemandData(market, false);
+        if (inputs.status != RefreshStatus.READY) {
+            throw new IllegalStateException("Industry data unavailable on " + market.getId());
+        }
+        return inputs.netProduction;
+    }
+
+    /** Bind submarket reads during price capture to this already published market revision. */
+    public static void usePublishedMarketSnapshot(MarketAPI market) {
+        MarketUpdateScope scope = ACTIVE_UPDATE.get();
+        if (scope == null) return;
+        Set<AoTDSupplyDemandData> published = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (CommodityOnMarketAPI commodity : market.getAllCommodities()) {
+            if (commodity instanceof AoTDCommodityOnMarket local) {
+                AoTDSupplyDemandData data = local.peekSupplyDemandData();
+                if (data != null) published.add(data);
+            }
+        }
+        scope.refreshed.put(market, published);
+        scope.fullyPublishedMarket = market;
     }
 }

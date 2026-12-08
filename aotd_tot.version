@@ -1,12 +1,11 @@
 {
-    "masterVersionFile":"https://raw.githubusercontent.com/Kaysaar/AoTD-ToolboxTheory/master/aotd_tot.version",
-    "modName":"Ashes of The Domain - Toolbox Theory",
-    "directDownloadURL":"https://github.com/Kaysaar/AoTD-Theory-Of-Toolbox/releases/latest/download/Ashes.of.The.Domain.-.Theory.of.Toolbox.zip",
-    "modThreadId":26307,
-    "modVersion":
-    {
-        "major":2,
-        "minor":0,
-        "patch":1
-     }
+    "masterVersionFile": "https://raw.githubusercontent.com/cyrrp/AoTD-Theory-Of-Toolbox-Scheduler-Fork/refs/heads/master/aotd_tot.version",
+    "modName": "zz AoTD - Theory of Toolbox - Scheduler Fork",
+    "directDownloadURL": "https://github.com/cyrrp/AoTD-Theory-Of-Toolbox-Scheduler-Fork/releases/latest/download/AoTD-Theory-Of-Toolbox-Scheduler-Fork-2.0.1-spp1.zip",
+    "modThreadId": 26307,
+    "modVersion": {
+        "major": 2,
+        "minor": 0,
+        "patch": "1-spp1"
+    }
 }

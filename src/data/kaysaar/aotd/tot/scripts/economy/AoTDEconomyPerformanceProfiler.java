@@ -57,7 +57,6 @@ public class AoTDEconomyPerformanceProfiler {
         private final String mode;
         private final int iteration;
         private final MainWorkTask.EconWorkParams params;
-        private final boolean multithreaded;
         private int frames;
 
         public StepProfile(String mode, int iteration, List<MarketAPI> markets,
@@ -66,7 +65,6 @@ public class AoTDEconomyPerformanceProfiler {
             this.iteration = iteration;
             this.params = params;
             this.workload = new Workload(markets);
-            this.multithreaded = AoTdMainWorkTask2.ENABLE_MULTITHREADED_VERSION;
         }
 
         public void add(int stage, long duration) {
@@ -98,11 +96,11 @@ public class AoTDEconomyPerformanceProfiler {
             Global.getLogger(AoTDEconomyPerformanceProfiler.class).info(String.format(Locale.ROOT,
                     "AoTD reachStep mode=%s iter=%d markets=%d playerMarkets=%d industries=%d " +
                             "commodities=%d demandClasses=%d econGroups=%d listeners=%d " +
-                            "marketCommodityPairs=%d multithread=%s workerThreads=%d income=%s stockpiles=%s paramsImmigration=%s scheduledImmigration=true " +
+                            "marketCommodityPairs=%d income=%s stockpiles=%s paramsImmigration=%s " +
                             "frames=%d active=%.3fms elapsedWall=%.3fms msPer1000Pairs=%.3f%s",
                     mode, iteration, workload.markets, workload.playerMarkets, workload.industries,
                     workload.commodities, workload.demandClasses, workload.econGroups, workload.listeners,
-                    pairs, multithreaded, Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() - 1)),
+                    pairs,
                     params.withIncomeAndUpkeep, params.withStockpileUpdate,
                     params.withImmigration, frames, getActiveMs(), getWallMs(),
                     pairs == 0 ? 0d : getActiveMs() * 1000d / pairs, detail));
@@ -157,12 +155,10 @@ public class AoTDEconomyPerformanceProfiler {
         Global.getLogger(AoTDEconomyPerformanceProfiler.class).info(String.format(Locale.ROOT,
                 "AoTD reachStep mode=%s inputMarkets=%d updatedMarkets=%d playerMarkets=%d industries=%d commodities=%d " +
                         "demandClasses=%d econGroups=%d listeners=%d marketCommodityPairs=%d " +
-                        "multithread=%s workerThreads=%d income=%s stockpiles=%s immigration=%s forceNonUI=%s " +
+                        "income=%s stockpiles=%s immigration=%s forceNonUI=%s " +
                         "active=%.3fms wall=%.3fms msPer1000Pairs=%.3f%s",
                 mode, workload.markets, updatedMarkets, workload.playerMarkets, workload.industries, workload.commodities,
                 workload.demandClasses, workload.econGroups, workload.listeners, pairs,
-                AoTdMainWorkTask2.ENABLE_MULTITHREADED_VERSION,
-                Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() - 1)),
                 params.withIncomeAndUpkeep,
                 params.withStockpileUpdate, params.withImmigration, params.forceNonUIStep,
                 activeNanos / 1_000_000d, wallNanos / 1_000_000d,

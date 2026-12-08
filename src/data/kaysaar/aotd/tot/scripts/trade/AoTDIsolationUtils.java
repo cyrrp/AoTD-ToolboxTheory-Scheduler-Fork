@@ -54,8 +54,8 @@ public class AoTDIsolationUtils {
                     if (commodity instanceof AoTDCommodityOnMarket com) {
                         com.getExcDefData().clearIsolationTrade();
                         if (isolated) {
-                            com.getExcDefData().deficit.removeTemporaryMod(AoTDExcDefData.EXT_TRADE_ID);
-                            com.getExcDefData().excess.removeTemporaryMod(AoTDExcDefData.EXT_TRADE_ID);
+                            com.getExcDefData().removeTimedTradeModifier(false, AoTDExcDefData.EXT_TRADE_ID);
+                            com.getExcDefData().removeTimedTradeModifier(true, AoTDExcDefData.EXT_TRADE_ID);
                         }
                     }
                 }

@@ -15,6 +15,9 @@ import data.kaysaar.aotd.tot.scripts.trade.contracts.AoTDTradeContractManager;
 import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 import data.kaysaar.aotd.tot.strings.AoTDTradeTags;
 
+import data.kaysaar.aotd.tot.scripts.trade.history.FactionProductionData;
+
+import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,6 +29,86 @@ import java.util.Set;
 
 public class AoTDSectorProductionDemandDataUtils {
     private AoTDSectorProductionDemandDataUtils() {}
+
+    private static final class Gross {
+        int supply, demand;
+
+        void add(int production, int consumption) {
+            supply += production;
+            demand += consumption;
+        }
+    }
+
+    private static final class CommodityTotals {
+        final Gross sector = new Gross();
+        final Map<String, Gross> byFaction = new HashMap<>();
+        final Gross empty = new Gross();
+        int playerContracts, sectorContracts;
+
+        void add(String faction, int supply, int demand) {
+            sector.add(supply, demand);
+            byFaction.computeIfAbsent(faction, id -> new Gross()).add(supply, demand);
+        }
+
+        Gross gross(String faction) {
+            return Factions.NEUTRAL.equals(faction) ? sector : byFaction.getOrDefault(faction, empty);
+        }
+
+        int contractDemand(String faction) {
+            if (Factions.PLAYER.equals(faction)) return playerContracts;
+            if (Factions.NEUTRAL.equals(faction)) return sectorContracts;
+            return 0;
+        }
+
+        // Percentage lines use all markets and subtract earlier non-isolated player contracts.
+        // Before-contract demand for neutral refers to actual neutral-owned markets.
+        int surplusBeforeContract(String faction) {
+            return gross(faction).supply - byFaction.getOrDefault(faction, empty).demand
+                    - (Factions.PLAYER.equals(faction) ? playerContracts : 0);
+        }
+    }
+
+    public static final class HistoryTotals {
+        private final Map<String, CommodityTotals> commodities = new LinkedHashMap<>();
+
+        public FactionProductionData row(String faction, int month) {
+            var production = new LinkedHashMap<String, Integer>();
+            var demand = new LinkedHashMap<String, Integer>();
+            commodities.forEach((id, totals) -> {
+                Gross gross = totals.gross(faction);
+                int consumption = gross.demand + totals.contractDemand(faction);
+                if (gross.supply != 0) production.put(id, gross.supply);
+                if (consumption != 0) demand.put(id, consumption);
+            });
+            return new FactionProductionData(month, production, demand);
+        }
+    }
+
+    public static HistoryTotals captureHistory() {
+        var history = new HistoryTotals();
+        for (String id : AoTDTradeManager.getInstance().getPossibleCommoditiesDemandedOrSupplied()) {
+            history.commodities.put(id, new CommodityTotals());
+        }
+        for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
+            String faction = market.getFactionId();
+            history.commodities.forEach((id, totals) -> {
+                var data = AoTDCommodityOnMarket.getComMarketInstanceSave(market, id).getSupplyDemandData();
+                totals.add(faction, data.getTotalRawUnitsFromSupply(), data.getTotalRawUnitsFromDemand());
+            });
+        }
+        for (var contract : AoTDTradeContractManager.getInstance().getActiveContracts().values()) {
+            if (contract.isExpired() || contract.isTerminated() || contract.isContractFrozen()
+                    || contract instanceof AoTDIsolatedColonySupplyContract) continue;
+            contract.getContractData().forEach((id, line) -> {
+                CommodityTotals totals = history.commodities.get(id);
+                if (totals == null) return;
+                int units = line.getReqMonthlyFromTotals(id, contract.getId(), totals::surplusBeforeContract);
+                totals.playerContracts += units;
+                if (contract.isPrivate() || contract.isIssuedByPlayer()) totals.sectorContracts += units;
+            });
+        }
+        return history;
+    }
 
     public static int getTotalProductionForInterstellarTrade(String commodityId) {
         int production = 0;
@@ -279,6 +362,49 @@ public class AoTDSectorProductionDemandDataUtils {
             }
         }
         return prod;
+    }
+
+    public static final class OutsideDemand {
+        private final Map<String, Integer> deficits = new HashMap<>();
+        private int total;
+
+        public int outside(String faction) {
+            return total - deficits.getOrDefault(faction, 0);
+        }
+    }
+
+    public static OutsideDemand captureOutsideDemand(String commodity, List<MarketAPI> markets) {
+        var visibleFactions = new LinkedHashSet<FactionAPI>();
+        var gross = new CommodityTotals();
+        var connected = new CommodityTotals();
+        for (MarketAPI market : markets) {
+            if (!market.isHidden()) visibleFactions.add(market.getFaction());
+            var data = AoTDCommodityOnMarket.getComMarketInstanceSave(market, commodity).getSupplyDemandData();
+            int supply = data.getTotalRawUnitsFromSupply();
+            int demand = data.getTotalRawUnitsFromDemand();
+            gross.add(market.getFactionId(), supply, demand);
+            if (!AoTDIsolationUtils.isIsolated(market)) connected.add(market.getFactionId(), supply, demand);
+        }
+        for (var contract : AoTDTradeContractManager.getInstance().getActiveContracts().values()) {
+            if (contract.isExpired() || contract.isTerminated() || contract.isContractFrozen()) continue;
+            var line = contract.getContractData().get(commodity);
+            if (line == null) continue;
+            int units = line.getReqMonthlyFromTotals(commodity, contract.getId(), gross::surplusBeforeContract);
+            if (!(contract instanceof AoTDIsolatedColonySupplyContract)) gross.playerContracts += units;
+            connected.playerContracts += units;
+            if (contract.isPrivate() || contract.isIssuedByPlayer()) connected.sectorContracts += units;
+        }
+        var result = new OutsideDemand();
+        for (FactionAPI faction : visibleFactions) {
+            String id = faction.getId();
+            Gross marketTotals = connected.gross(id);
+            int deficit = marketTotals.demand + connected.contractDemand(id) - marketTotals.supply;
+            if (deficit > 0) {
+                result.total += deficit;
+                result.deficits.merge(id, deficit, Integer::sum);
+            }
+        }
+        return result;
     }
 
     public static int getTotalEffectiveDemandFromSectorOutsideFromFactionIgnoreContracts(String commodityId, String factionId) {

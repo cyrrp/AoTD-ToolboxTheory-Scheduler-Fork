@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.ui.economy;
 
+import data.kaysaar.aotd.tot.ui.LazyUIPanel;
 import ashlib.data.plugins.misc.AshMisc;
 import ashlib.data.plugins.ui.models.ExtendedUIPanelPlugin;
 import com.fs.starfarer.api.Global;
@@ -126,7 +127,6 @@ public class EconomyCommodityData implements ExtendedUIPanelPlugin {
         contentPanel.addComponent(table.mainPanel).inTL(0, 0);
 
         mainPanel.addComponent(contentPanel).inTL(0, 0);
-
     }
 
     @Override
@@ -201,5 +201,11 @@ public class EconomyCommodityData implements ExtendedUIPanelPlugin {
     @Override
     public void buttonPressed(Object buttonId) {
 
+    }
+
+    public static void logSelection(LazyUIPanel selected) {
+        if (selected.getDelegate() instanceof EconomyCommodityData data) {
+            data.logCommodityDataIfSelected(data.mainPanel);
+        }
     }
 }

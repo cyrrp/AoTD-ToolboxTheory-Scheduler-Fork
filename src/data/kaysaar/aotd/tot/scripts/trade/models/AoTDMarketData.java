@@ -1,67 +1,200 @@
-
+// file: data/kaysaar/aotd/tot/scripts/trade/models/AoTDMarketData.java
 package data.kaysaar.aotd.tot.scripts.trade.models;
 
+import data.kaysaar.aotd.tot.scripts.trade.AoTDIsolationUtils;
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
-
+import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDSupplyDemandData;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 
 public class AoTDMarketData {
+    public static final int CHANGE_ACCESSIBILITY = 1;
+    public static final int CHANGE_ELIGIBILITY = 1 << 1;
+    public static final int CHANGE_NET_PRODUCTION = 1 << 2;
+    public static final int FINGERPRINT_VERSION = 1;
+
     public String marketId;
-    public Object readResolve(){
-        if(soldOutside==null){
+
+    public Object readResolve() {
+        if (soldOutside == null) {
             soldOutside = new LinkedHashMap<>();
         }
-        if(extraSold==null){
+        if (extraSold == null) {
             extraSold = new LinkedHashMap<>();
+        }
+        if (tradeFingerprintVersion <= 0) {
+            tradeFingerprint = computeTradeFingerprint();
+            tradeFingerprintVersion = FINGERPRINT_VERSION;
         }
         return this;
     }
 
     /** Net export (positive) / net import demand (negative). Snapshot at build time. */
-    public  LinkedHashMap<String, Integer> netProductionValues = new LinkedHashMap<>();
-    public LinkedHashMap<String,Integer>extraSold = new LinkedHashMap<>();
+    public LinkedHashMap<String, Integer> netProductionValues = new LinkedHashMap<>();
+
+    public LinkedHashMap<String, Integer> extraSold = new LinkedHashMap<>();
+
     /** Internal trade results. */
-    public  LinkedHashMap<String, Integer> internalSent = new LinkedHashMap<>();
-    public  LinkedHashMap<String, Integer> internalReceived = new LinkedHashMap<>();
+    public LinkedHashMap<String, Integer> internalSent = new LinkedHashMap<>();
 
-    public  LinkedHashMap<String,Integer>soldOutside = new LinkedHashMap<>();
+    public LinkedHashMap<String, Integer> internalReceived = new LinkedHashMap<>();
+
+    public LinkedHashMap<String, Integer> soldOutside = new LinkedHashMap<>();
+
     /** Remaining net after internal trade / contracts / external trade bookkeeping. */
-    public  LinkedHashMap<String, Integer> remainingNet = new LinkedHashMap<>();
+    public LinkedHashMap<String, Integer> remainingNet = new LinkedHashMap<>();
 
-    /**
-     * Amount of export removed by the surplus-cap AFTER matching.
-     * Used for producer bonuses.
-     */
-    public  LinkedHashMap<String, Integer> externalExcessExported = new LinkedHashMap<>();
+    /** Amount of export removed by the surplus-cap AFTER matching. Used for producer bonuses. */
+    public LinkedHashMap<String, Integer> externalExcessExported = new LinkedHashMap<>();
 
     /** Actual: contractId -> (commodityId -> amount shipped for that contract THIS MONTH) */
-    public  LinkedHashMap<String, LinkedHashMap<String, Integer>> exportedByContract = new LinkedHashMap<>();
+    public LinkedHashMap<String, LinkedHashMap<String, Integer>> exportedByContract =
+            new LinkedHashMap<>();
 
     /** Predicted: contractId -> (commodityId -> amount that WOULD be shipped this month) */
-    public  LinkedHashMap<String, LinkedHashMap<String, Integer>> predictedExportedByContract = new LinkedHashMap<>();
+    public LinkedHashMap<String, LinkedHashMap<String, Integer>> predictedExportedByContract =
+            new LinkedHashMap<>();
 
     /** Base weights (per-market). */
     public float weight;
+
     public float outsideWeight;
 
-    /** Normal constructor from a real market. */
-    public AoTDMarketData(MarketAPI market) {
-        this.marketId = market.getId();
+    /** Eligibility at the time this market snapshot was published. */
+    public boolean internalTradeEligible;
 
+    /** Local publication revision assigned by AoTDTradeManager. */
+    public long publicationRevision;
+
+    /**
+     * Stable diagnostic fingerprint; exact equality is still verified before skipping publication.
+     */
+    public long tradeFingerprint;
+
+    public int tradeFingerprintVersion;
+
+    /** Normal constructor from the last committed local supply/demand revision. */
+    public AoTDMarketData(MarketAPI market) {
+        this(market, captureCommittedNetProduction(market), market.getAccessibilityMod().computeEffective(0f));
+    }
+
+    private AoTDMarketData(MarketAPI market, LinkedHashMap<String, Integer> netProduction, float accessibility) {
+        this(market.getId(), netProduction, accessibility, eligible(market, accessibility));
+    }
+
+    private AoTDMarketData(String marketId, LinkedHashMap<String, Integer> netProduction,
+                           float accessibility, boolean eligible) {
+        this.marketId = marketId;
+        this.netProductionValues.putAll(netProduction);
+        this.remainingNet.putAll(netProduction);
+
+        this.weight = accessibility * 100f;
+        this.outsideWeight = Math.max(accessibility * 100f, 20f);
+        this.internalTradeEligible = eligible;
+        this.tradeFingerprint = computeTradeFingerprint();
+        this.tradeFingerprintVersion = FINGERPRINT_VERSION;
+    }
+
+    /**
+     * Captures trade inputs after ImmigrationTask directly from current live industry stats. The
+     * method does not publish or mutate supply/demand data.
+     */
+    public static AoTDMarketData capturePostImmigration(MarketAPI market) {
+        return capturePostImmigration(market, null, null);
+    }
+
+    public static AoTDMarketData capturePostImmigration(MarketAPI market, AoTDMarketData previous, String previousFaction) {
+        LinkedHashMap<String, Integer> net = AoTDSupplyDemandData.captureTradeNet(market);
+        float accessibility = market.getAccessibilityMod().computeEffective(0f);
+        boolean eligible = eligible(market, accessibility);
+        if (previous != null && java.util.Objects.equals(previousFaction, market.getFactionId())
+                && market.getId().equals(previous.marketId)
+                && Float.floatToIntBits(accessibility * 100f) == Float.floatToIntBits(previous.weight)
+                && Float.floatToIntBits(Math.max(accessibility * 100f, 20f)) == Float.floatToIntBits(previous.outsideWeight)
+                && eligible == previous.internalTradeEligible
+                && net.equals(previous.netProductionValues)) return previous;
+        return new AoTDMarketData(market.getId(), net, accessibility, eligible);
+    }
+
+    private static boolean eligible(MarketAPI market, float accessibility) {
+        return market.hasSpaceport() && accessibility > 0f && !AoTDIsolationUtils.isIsolated(market);
+    }
+
+    private static LinkedHashMap<String, Integer> captureCommittedNetProduction(MarketAPI market) {
+        LinkedHashMap<String, Integer> result = new LinkedHashMap<>();
         for (CommodityOnMarketAPI allCommodity : market.getAllCommodities()) {
             if (allCommodity instanceof AoTDCommodityOnMarket com) {
-                int net = com.getSupplyDemandData().getRawNetExport(); // +excess, -deficit
-                if (net != 0) {
-                    netProductionValues.put(com.getId(), net);
-                    remainingNet.put(com.getId(), net);
-                }
+                int net = com.getSupplyDemandData().getRawNetExport();
+                if (net != 0) result.put(com.getId(), net);
             }
         }
+        return result;
+    }
 
-        this.weight = market.getAccessibilityMod().computeEffective(0f) * 100f;
-        this.outsideWeight = Math.max(market.getAccessibilityMod().computeEffective(0f) * 100f,20);
+    /** Exact comparison; the hash is diagnostic only and never the sole correctness gate. */
+    public boolean hasSameTradeInputs(AoTDMarketData other) {
+        if (other == null) return false;
+        return marketId != null
+                && marketId.equals(other.marketId)
+                && Float.floatToIntBits(weight) == Float.floatToIntBits(other.weight)
+                && Float.floatToIntBits(outsideWeight) == Float.floatToIntBits(other.outsideWeight)
+                && internalTradeEligible == other.internalTradeEligible
+                && netProductionValues.equals(other.netProductionValues);
+    }
+
+    public int changeMaskComparedTo(AoTDMarketData previous) {
+        if (previous == null) {
+            return CHANGE_ACCESSIBILITY | CHANGE_ELIGIBILITY | CHANGE_NET_PRODUCTION;
+        }
+        int mask = 0;
+        if (Float.floatToIntBits(weight) != Float.floatToIntBits(previous.weight)
+                || Float.floatToIntBits(outsideWeight)
+                        != Float.floatToIntBits(previous.outsideWeight)) {
+            mask |= CHANGE_ACCESSIBILITY;
+        }
+        if (internalTradeEligible != previous.internalTradeEligible) {
+            mask |= CHANGE_ELIGIBILITY;
+        }
+        if (!netProductionValues.equals(previous.netProductionValues)) {
+            mask |= CHANGE_NET_PRODUCTION;
+        }
+        return mask;
+    }
+
+    private long computeTradeFingerprint() {
+        long hash = 0xcbf29ce484222325L;
+        hash = mixString(hash, marketId);
+        hash = mixInt(hash, Float.floatToIntBits(weight));
+        hash = mixInt(hash, Float.floatToIntBits(outsideWeight));
+        hash = mixInt(hash, internalTradeEligible ? 1 : 0);
+        List<String> commodityIds = new ArrayList<>(netProductionValues.keySet());
+        Collections.sort(commodityIds);
+        for (String commodityId : commodityIds) {
+            hash = mixString(hash, commodityId);
+            hash = mixInt(hash, netProductionValues.getOrDefault(commodityId, 0));
+        }
+        return hash;
+    }
+
+    private static long mixString(long hash, String value) {
+        if (value == null) return mixInt(hash, 0);
+        for (int i = 0; i < value.length(); i++) {
+            hash ^= value.charAt(i);
+            hash *= 0x100000001b3L;
+        }
+        return hash;
+    }
+
+    private static long mixInt(long hash, int value) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            hash ^= (value >>> shift) & 0xff;
+            hash *= 0x100000001b3L;
+        }
+        return hash;
     }
 
     /** Dummy constructor for synthetic offers (e.g., scavengers). */
@@ -69,6 +202,9 @@ public class AoTDMarketData {
         this.marketId = id;
         this.weight = 0f;
         this.outsideWeight = 0f;
+        this.internalTradeEligible = false;
+        this.tradeFingerprint = computeTradeFingerprint();
+        this.tradeFingerprintVersion = FINGERPRINT_VERSION;
     }
 
     public static AoTDMarketData createScavengerDummy() {
@@ -88,7 +224,6 @@ public class AoTDMarketData {
         externalExcessExported.clear();
         soldOutside.clear();
         extraSold.clear();
-
     }
 
     /** Call once per month before contracts. (Actual shipments) */
@@ -152,11 +287,19 @@ public class AoTDMarketData {
     public int getRemainingNet(String commodityId) {
         return remainingNet.getOrDefault(commodityId, 0);
     }
-    public int getExtraSoldOutside(String commodityId){return extraSold.getOrDefault(commodityId, 0);}
-    public int getSoldOutside(String commodityId){return soldOutside.getOrDefault(commodityId, 0);}
+
+    public int getExtraSoldOutside(String commodityId) {
+        return extraSold.getOrDefault(commodityId, 0);
+    }
+
+    public int getSoldOutside(String commodityId) {
+        return soldOutside.getOrDefault(commodityId, 0);
+    }
+
     public int getExternalExcessExported(String commodityId) {
         return externalExcessExported.getOrDefault(commodityId, 0);
     }
+
     public void addExtraSold(String commodityId, int amount) {
         int curr = getExtraSoldOutside(commodityId);
         extraSold.put(commodityId, curr + amount);
@@ -167,6 +310,7 @@ public class AoTDMarketData {
         int curr = getSoldOutside(commodityId);
         soldOutside.put(commodityId, curr + amount);
     }
+
     public void addInternalSent(String commodityId, int amount) {
         if (amount <= 0) return;
 

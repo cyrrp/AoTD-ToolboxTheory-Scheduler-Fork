@@ -1,87 +1,53 @@
 package data.kaysaar.aotd.tot.scripts.economy;
 
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import data.kaysaar.aotd.tot.conditions.AoTDRecipeCondition;
+import data.kaysaar.aotd.tot.stablestructures.AoTDStableStructureEconomyTask;
+import java.util.Arrays;
+import java.util.Objects;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.econ.*;
-import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.combat.MutableStat;
-import com.fs.starfarer.api.impl.campaign.econ.CommodityIconCounts;
 import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin;
 import com.fs.starfarer.campaign.econ.CommodityOnMarket;
 import com.fs.starfarer.campaign.econ.Economy;
 import com.fs.starfarer.campaign.econ.Market;
 import com.fs.starfarer.campaign.econ.PriceCalculator;
-import com.fs.starfarer.campaign.econ.reach.MainWorkTask2;
 import com.fs.starfarer.campaign.econ.reach.MainWorkTask;
+import com.fs.starfarer.campaign.econ.reach.MainWorkTask2;
 import com.fs.starfarer.campaign.econ.reach.ReachEconomy;
-
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
+import data.kaysaar.aotd.tot.compat.PrepatcherContract;
+import data.kaysaar.aotd.tot.compat.SchedulerBridge;
 import data.kaysaar.aotd.tot.plugins.ReflectionUtilis;
-import data.kaysaar.aotd.tot.stablestructures.AoTDStableStructureEconomyTask;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityMarketData;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDMarketDemandData;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDSupplyDemandData;
 import data.kaysaar.aotd.tot.scripts.commoditydata.EffectivePriceCalculator;
-
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Future;
 
 public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
-    public static boolean ENABLE_MULTITHREADED_VERSION =
-            Global.getSettings().getBoolean("aotd_allow_multithreaded_economy_calculaton");
-
     private List<MarketAPI> aotdMarkets;
     private final MainWorkTask.EconWorkParams aotdParams;
-
-    private ArrayList<MarketAPI> marketsForCurrentMode = new ArrayList<>();
-    private ArrayList<String> cachedEconGroups = new ArrayList<>();
-
-
-    private Set<String> processedMarketDemandClasses = ConcurrentHashMap.newKeySet();
-
-    private List<String> aotdCommodities;
-    private int aotdIndex = 0;
-    private boolean aotdStarted = false;
-    private int aotdMarketIndex = 0;
-
     public MarketAPI singleMarketToUpdate;
-
-    private boolean runOnce = false;
-    private AoTDStableStructureEconomyTask structureEffects;
-    private transient boolean profileTask;
-    private transient long prepNanos, dataNanos, priceNanos, listenerNanos;
-    private transient boolean profileLogged;
-
-    private long phaseStart() { return profileTask ? System.nanoTime() : 0L; }
-    private long phaseElapsed(long start) { return profileTask ? System.nanoTime() - start : 0L; }
-
-    private void logTaskProfile() {
-        if (!profileTask || profileLogged || !isDone()) return;
-        profileLogged = true;
-        Global.getLogger(AoTdMainWorkTask2.class).info(String.format(Locale.ROOT,
-                "AoTD mainTask markets=%d commodities=%d prep=%.3f data=%.3f prices/wait=%.3f listeners=%.3f ms",
-                marketsForCurrentMode.size(), aotdCommodities.size(), prepNanos / 1_000_000d,
-                dataNanos / 1_000_000d, priceNanos / 1_000_000d, listenerNanos / 1_000_000d));
-    }
-
-
-    private boolean mtMarketPrepDone = false;
-    private boolean mtDataCreated = false;
-    private boolean mtWorkersSubmitted = false;
-    private boolean mtWorkersFinished = false;
-    private boolean mtListenersNotified = false;
-    private ArrayList<Future<?>> mtFutures = new ArrayList<>();
+    private boolean uiLocalMode;
+    // Null on tasks serialized before listener suppression existed.
+    private Boolean notifyCommodityListeners = Boolean.TRUE;
+    private List<String> aotdCommodities;
+    private LinkedHashSet<String> demandClasses;
+    private List<String> cachedEconGroups;
+    private transient AoTDRuntimeEpoch.Stamp epoch;
+    private int prepareIndex;
+    private int commodityIndex;
+    private int priceIndex;
+    private boolean mtDataCreated;
+    private boolean done;
 
     private static final String CORE_MOD_ID = "core";
     private static final String AOTD_PRICE_MOD_ID = "aotd_price_state";
@@ -89,57 +55,57 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
     private static final float AOTD_REFERENCE_TRADE_QUANTITY = 500f;
 
-    private static final float AOTD_NORMAL_CENTER_MIN = 0.90f;
-    private static final float AOTD_NORMAL_CENTER_MAX = 1.10f;
-
     /** Player buys from market in blank state: 90% - 100% of base price. */
     private static final float AOTD_NORMAL_BUY_MIN = 0.90f;
+
     private static final float AOTD_NORMAL_BUY_MAX = 1.00f;
+
     /** Player sells to market in blank state: 100% - 110% of base price. */
     private static final float AOTD_NORMAL_SELL_MIN = 1.00f;
+
     private static final float AOTD_NORMAL_SELL_MAX = 1.10f;
 
     /** Full excess can push prices down to 40% of base price. */
     private static final float AOTD_EXCESS_PRICE_FLOOR = 0.40f;
+
     /** In excess, selling to the already-oversaturated market must be worse than buying from it. */
     private static final float AOTD_EXCESS_SELL_SPREAD = -0.05f;
 
     /**
-     * Deficit must be clearly better than blank/demand-only markets for selling.
-     * Small deficits now start noticeably above the normal 100%-110% sell band,
-     * while large legal deficits can become true trade opportunities.
+     * Deficit must be clearly better than blank/demand-only markets for selling. Small deficits now
+     * start noticeably above the normal 100%-110% sell band, while large legal deficits can become
+     * true trade opportunities.
      */
     private static final float AOTD_DEFICIT_CENTER_MIN = 1.35f;
+
     private static final float AOTD_DEFICIT_CENTER_MAX = 2.20f;
 
     /** Illegal deficit caps higher, stable per market/commodity. */
     private static final float AOTD_ILLEGAL_DEFICIT_CENTER_MIN = 2.75f;
+
     private static final float AOTD_ILLEGAL_DEFICIT_CENTER_MAX = 3.50f;
 
-    private static final float AOTD_MIN_LOCAL_SPREAD = 0.06f;
     private static final float AOTD_GREED_FRACTION = 0.06f;
 
     private static final float AOTD_PRICE_CURVE_STATE_STRENGTH = 0.65f;
 
-    /** Same-market reverse trades return at most this fraction of what the opposite side charges. */
+    /**
+     * Same-market reverse trades return at most this fraction of what the opposite side charges.
+     */
     private static final float AOTD_MAX_RESELL_RETURN_MULT = 0.85f;
 
     /** How strongly same-market trade history moves prices during transactions. */
     private static final float AOTD_CUSTOM_PRICE_RESPONSE = 0.18f;
+
     private static final float AOTD_CUSTOM_PRICE_STOCKPILE_DENOM_MULT = 0.75f;
     private static final float AOTD_CUSTOM_PRICE_DENOM_MAX_REFERENCE_MULT = 8.00f;
 
     private static final float AOTD_MIN_STATE_AMOUNT = 1f;
 
-
-    private static final float AOTD_PRICING_STOCKPILE_RESERVE_FRACTION = 0.75f;
-    private static final float AOTD_PRICING_STOCKPILE_RESERVE_MIN_MULT = 0.50f;
-    private static final float AOTD_PRICING_STOCKPILE_SHARED_LIMIT_MULT = 1.50f;
-
-    private static final float AOTD_MIN_CORRECTION_MULT = 0.001f;
-    private static final float AOTD_MAX_CORRECTION_MULT = 20f;
-
-    public AoTdMainWorkTask2(List<MarketAPI> markets, ReachEconomy reachEconomy, MainWorkTask.EconWorkParams econWorkParams) {
+    public AoTdMainWorkTask2(
+            List<MarketAPI> markets,
+            ReachEconomy reachEconomy,
+            MainWorkTask.EconWorkParams econWorkParams) {
         super(markets, reachEconomy, econWorkParams);
 
         this.aotdMarkets = new ArrayList<>(markets);
@@ -150,13 +116,23 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             List<MarketAPI> markets,
             ReachEconomy reachEconomy,
             MainWorkTask.EconWorkParams econWorkParams,
-            MarketAPI singleMarket
-    ) {
+            MarketAPI singleMarket) {
+        this(markets, reachEconomy, econWorkParams, singleMarket, true);
+    }
+
+    public AoTdMainWorkTask2(
+            List<MarketAPI> markets,
+            ReachEconomy reachEconomy,
+            MainWorkTask.EconWorkParams econWorkParams,
+            MarketAPI singleMarket,
+            boolean notifyCommodityListeners) {
         super(markets, reachEconomy, econWorkParams);
 
         this.singleMarketToUpdate = singleMarket;
+        this.uiLocalMode = singleMarket != null;
         this.aotdMarkets = new ArrayList<>(markets);
         this.aotdParams = econWorkParams;
+        this.notifyCommodityListeners = Boolean.valueOf(notifyCommodityListeners);
     }
 
     @Override
@@ -172,395 +148,205 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         this.aotdCommodities.sort(Comparator.naturalOrder());
     }
 
-
-    private void ensureRuntimeCollections() {
-        if (aotdMarkets == null) {
-            aotdMarkets = Global.getSector().getEconomy().getMarketsCopy();
-        }
-
-        if (marketsForCurrentMode == null) {
-            marketsForCurrentMode = new ArrayList<>();
-        }
-
-        if (cachedEconGroups == null) {
-            cachedEconGroups = new ArrayList<>();
-        }
-
-        if (processedMarketDemandClasses == null) {
-            processedMarketDemandClasses = ConcurrentHashMap.newKeySet();
-        }
-
-        if (mtFutures == null) {
-            mtFutures = new ArrayList<>();
-        }
-
-        if (aotdCommodities == null) {
-            initCommodityList();
-        }
-    }
-
     @Override
     public void doNextBatch() {
-        if (!aotdStarted) profileTask = AoTDReachEconomy.PROFILE_NEXT_STEP;
-        ensureRuntimeCollections();
-        if (ENABLE_MULTITHREADED_VERSION) doMultithreadedNextBatch();
-        else doSequentialNextBatch();
-        logTaskProfile();
-    }
-
-
-    private void doSequentialNextBatch() {
-        if (!aotdStarted) {
-            startTaskState();
-
-            if (singleMarketToUpdate != null) {
-                runSequentialSingleMarketNow();
-            }
-
+        if (done) return;
+        if (epoch == null) startTaskState();
+        if (done || !AoTDRuntimeEpoch.isCurrent(epoch)) {
+            done = true;
             return;
         }
-
-        if (isDone()) {
-            return;
-        }
-
-        if (aotdMarketIndex < marketsForCurrentMode.size()) {
-            processMarketReapplyStage(marketsForCurrentMode.get(aotdMarketIndex));
-            aotdMarketIndex++;
-            return;
-        }
-
-        if (!prepareStructureEffects() || aotdIndex >= aotdCommodities.size()) return;
-
-        String commodityId = aotdCommodities.get(aotdIndex);
-        CommoditySpecAPI commoditySpec = Global.getSettings().getCommoditySpec(commodityId);
-        aotdIndex++;
-
-        createCommodityMarketData(commodityId);
-
-        if (aotdParams != null && aotdParams.withStockpileUpdate && commoditySpec != null) {
-            for (MarketAPI market : marketsForCurrentMode) {
-                if (market instanceof Market) {
-                    long started = phaseStart();
-                    updateStockpileAndPriceOnce((Market) market, commoditySpec);
-                    priceNanos += phaseElapsed(started);
-                }
-            }
-        }
-
-        long listenerStarted = phaseStart();
-        notifyCommodityUpdated(commodityId);
-        listenerNanos += phaseElapsed(listenerStarted);
-    }
-
-    private void runSequentialSingleMarketNow() {
-        MarketAPI market = singleMarketToUpdate;
-
-        processMarketReapplyStage(market);
-        while (!prepareStructureEffects()) {
-        }
-
-        for (String commodityId : aotdCommodities) {
-            CommoditySpecAPI commoditySpec = Global.getSettings().getCommoditySpec(commodityId);
-
-            createCommodityMarketData(commodityId);
-
-            if (aotdParams != null && aotdParams.withStockpileUpdate && commoditySpec != null && market instanceof Market) {
-                long started = phaseStart();
-                updateStockpileAndPriceOnce((Market) market, commoditySpec);
-                priceNanos += phaseElapsed(started);
-            }
-
-            long listenerStarted = phaseStart();
-            notifyCommodityUpdated(commodityId);
-            listenerNanos += phaseElapsed(listenerStarted);
-        }
-
-        runOnce = true;
-    }
-
-    private void doMultithreadedNextBatch() {
-        if (!aotdStarted) {
-            startTaskState();
-            return;
-        }
-
-        if (isDone()) {
-            return;
-        }
-
-        /*
-         * 1) Main-thread market preparation.
-         */
-        if (!mtMarketPrepDone) {
-            if (aotdMarketIndex < marketsForCurrentMode.size()) {
-                processMarketReapplyStage(marketsForCurrentMode.get(aotdMarketIndex));
-                aotdMarketIndex++;
-                return;
-            }
-
-            mtMarketPrepDone = true;
-            return;
-        }
-
-        /*
-         * 2) Main-thread commodity market data creation.
-         */
-        if (!prepareStructureEffects()) return;
-
-        if (!mtDataCreated) {
-            // Market totals are batched lazily on first access during this phase.
-            // Scope ends before yielding, so subsequent industry changes cannot reuse it.
-            try (AoTDSupplyDemandData.MarketUpdateScope scope = AoTDSupplyDemandData.beginMarketUpdateBatch()) {
-                for (String commodityId : aotdCommodities) {
-                    createCommodityMarketData(commodityId);
-                }
-            }
-
-            mtDataCreated = true;
-            return;
-        }
-
-        /*
-         * 3) Submit workers, block until they finish, then notify listeners.
-         */
-        if (!mtWorkersSubmitted) {
-            long started = phaseStart();
-            submitMarketPriceWorkers();
-            mtWorkersSubmitted = true;
-
-            waitForMarketPriceWorkers();
-            mtWorkersFinished = true;
-            priceNanos += phaseElapsed(started);
-
-            started = phaseStart();
-            notifyCommoditiesUpdated(aotdCommodities);
-            listenerNanos += phaseElapsed(started);
-
-            mtListenersNotified = true;
-            runOnce = singleMarketToUpdate != null;
-            aotdIndex = aotdCommodities.size();
-        }
+        doMultithreadedNextBatch();
     }
 
     private void startTaskState() {
-        // ensureRuntimeCollections initializes the commodity list if needed.
-        // Do not enumerate and sort all specifications a second time at startup.
-        ensureRuntimeCollections();
+        epoch = AoTDRuntimeEpoch.captureBatch("market-economy");
+        if (singleMarketToUpdate != null) aotdMarkets = new ArrayList<>(List.of(singleMarketToUpdate));
+        else if (aotdMarkets == null) aotdMarkets = Global.getSector().getEconomy().getMarketsCopy();
 
-        if (aotdMarkets == null) {
-            aotdMarkets = Global.getSector().getEconomy().getMarketsCopy();
+        if (uiLocalMode && !MarketRegistry.needsMaterializedReconciliation(singleMarketToUpdate)
+                && !MarketRegistry.needsPriceRefresh(singleMarketToUpdate)
+                && !needsLocalAllocation(singleMarketToUpdate)) {
+            done = true;
+            return;
         }
-
-        marketsForCurrentMode.clear();
-        if (singleMarketToUpdate != null) {
-            marketsForCurrentMode.add(singleMarketToUpdate);
-        } else {
-            marketsForCurrentMode.addAll(aotdMarkets);
-        }
-
-        rebuildCachedEconGroups();
-
-        processedMarketDemandClasses.clear();
-
-        aotdIndex = 0;
-        aotdMarketIndex = 0;
-
-        runOnce = false;
-
-        mtMarketPrepDone = false;
-        mtDataCreated = false;
-        mtWorkersSubmitted = false;
-        mtWorkersFinished = false;
-        mtListenersNotified = false;
-        mtFutures.clear();
-
-        structureEffects = null;
-        aotdStarted = true;
-    }
-
-    private void rebuildCachedEconGroups() {
-        ensureRuntimeCollections();
-
-        LinkedHashSet<String> groups = new LinkedHashSet<>();
-
-        for (MarketAPI market : marketsForCurrentMode) {
-            if (market == null) continue;
-
-            String econGroup = market.getEconGroup();
-            if (econGroup != null) {
-                groups.add(econGroup);
+        if (aotdCommodities == null) initCommodityList();
+        demandClasses = collectDemandClasses();
+        prepareIndex = commodityIndex = priceIndex = 0;
+        mtDataCreated = uiLocalMode;
+        if (!uiLocalMode) {
+            LinkedHashSet<String> groups = new LinkedHashSet<>();
+            for (MarketAPI market : aotdMarkets) {
+                if (market != null && market.getEconGroup() != null) groups.add(market.getEconGroup());
             }
+            cachedEconGroups = new ArrayList<>(groups);
+            structureEffects = new AoTDStableStructureEconomyTask();
         }
-
-        cachedEconGroups.clear();
-        cachedEconGroups.addAll(groups);
     }
 
-    private boolean prepareStructureEffects() {
-        long started = phaseStart();
-        if (structureEffects == null) structureEffects = new AoTDStableStructureEconomyTask();
-        if (!structureEffects.isDone()) structureEffects.doNextBatch();
-        prepNanos += phaseElapsed(started);
-        return structureEffects.isDone();
+    // One market or one economy-wide commodity per campaign batch.
+    private void doMultithreadedNextBatch() {
+        if (prepareIndex < aotdMarkets.size()) {
+            processMarketReapplyStage(aotdMarkets.get(prepareIndex++));
+            return;
+        }
+        if (!mtDataCreated) {
+            if (!structureEffects.isDone()) {
+                structureEffects.doNextBatch();
+                return;
+            }
+            if (commodityIndex < aotdCommodities.size()) {
+                createCommodityMarketData(aotdCommodities.get(commodityIndex++));
+                return;
+            }
+            mtDataCreated = true;
+        }
+        if (priceIndex < aotdMarkets.size() && (uiLocalMode || (aotdParams != null && aotdParams.withStockpileUpdate))) {
+            MarketAPI market = aotdMarkets.get(priceIndex++);
+            if (market instanceof Market live) refreshMarketPrices(live);
+            return;
+        }
+        done = true;
+        if (!Boolean.FALSE.equals(notifyCommodityListeners)) notifyCommoditiesUpdated(aotdCommodities);
     }
 
-    private void processMarketReapplyStage(MarketAPI market) {
-        long started = phaseStart();
-        processMarketReapplyStageImpl(market);
-        prepNanos += phaseElapsed(started);
-    }
-
-    private static void processMarketReapplyStageImpl(MarketAPI market) {
-        if (market == null) return;
-
+    private static void processMarketReapplyStage(MarketAPI market) {
+        if (market == null || !MarketRegistry.needsMaterializedReconciliation(market)) return;
         AoTDRecipeCondition.ensure(market);
         market.reapplyConditions();
-
         AoTDIndustryData data = AoTDIndustryData.getInstance(market);
-        data.checkForNewIndustries(market);
+        data.checkForNewIndustriesAndReport(market);
         for (Industry industry : market.getIndustries()) {
-            if (!data.isPending(industry.getId())) {
-                AoTDRecipeCondition.reapplyIndustry(industry);
-            } else if (industry.getDemandReductionFromOther().getFlatStatMod(AoTDIndustryData.source) == null) {
-                AoTDUpdateMarketAgainTask.applyPendingIndustrySuppression(industry);
-            }
+            if (!data.isPending(industry.getId())) AoTDRecipeCondition.reapplyIndustry(industry);
         }
-    }
-
-    public static void refreshMarketCommodityData(MarketAPI market) {
-        processMarketReapplyStageImpl(market);
-        AoTDSupplyDemandData.updateSupplyDemandDataAcrossMarket(market);
-        for (CommodityOnMarketAPI commodity : market.getCommoditiesCopy()) {
-            if (commodity instanceof AoTDCommodityOnMarket local) {
-                local.getExcDefData().applyDeficitDueToSuddenChangeOfDemand(local);
-            }
-        }
-        AoTDIndustryData.getInstance(market).commodityDataRevision++;
     }
 
     private void createCommodityMarketData(String commodityId) {
-        long started = phaseStart();
         new AoTDCommodityMarketData(commodityId, null);
-
-        for (String econGroup : cachedEconGroups) {
-            new AoTDCommodityMarketData(commodityId, econGroup);
-        }
-        dataNanos += phaseElapsed(started);
+        for (String econGroup : cachedEconGroups) new AoTDCommodityMarketData(commodityId, econGroup);
     }
 
-    private List<CommoditySpecAPI> buildPriceWorkerSpecs() {
-        // Match updateStockpileAndPriceOnce: first eligible spec per demand class,
-        // in the existing sorted commodity order. Resolve specs on the main thread.
-        Set<String> demandClasses = new LinkedHashSet<>();
-        List<CommoditySpecAPI> specs = new ArrayList<>();
-        for (String commodityId : aotdCommodities) {
-            CommoditySpecAPI spec = Global.getSettings().getCommoditySpec(commodityId);
-            if (spec == null || spec.hasTag("nonecon")) continue;
-            String demandClass = spec.getDemandClass();
-            if (demandClass != null && demandClasses.add(demandClass)) specs.add(spec);
+    private static boolean needsLocalAllocation(MarketAPI market) {
+        for (CommodityOnMarketAPI commodity : market.getCommoditiesCopy()) {
+            if (commodity instanceof AoTDCommodityOnMarket local) {
+                AoTDSupplyDemandData data = local.getAoTDAvailableStat().getSupplyDemandDataIfInitialized();
+                if (data == null || !data.hasIndustryAllocation()) return true;
+            }
         }
-        // Immutable list, not a deep snapshot of the game's specification objects.
-        return Collections.unmodifiableList(specs);
+        return false;
     }
 
-    private void submitMarketPriceWorkers() {
-        ensureRuntimeCollections();
-        mtFutures.clear();
-        if (aotdParams == null || !aotdParams.withStockpileUpdate) return;
+    private void refreshMarketPrices(Market market) {
+        boolean deliveryDriven = SchedulerBridge.hasCapability(PrepatcherContract.CAPABILITY_NATIVE_DELIVERY_EVENTS)
+                && SchedulerBridge.hasCapability(PrepatcherContract.CAPABILITY_MARKET_GENERATIONS);
+        boolean priceDue = aotdParams != null && aotdParams.withStockpileUpdate
+                && (!deliveryDriven || MarketRegistry.needsPriceRefresh(market));
+        if (!priceDue && !uiLocalMode) return;
 
-        final List<CommoditySpecAPI> priceSpecs = buildPriceWorkerSpecs();
-        if (priceSpecs.isEmpty()) return;
-        for (MarketAPI market : marketsForCurrentMode) {
-            if (!(market instanceof Market)) continue;
-            final Market vanillaMarket = (Market) market;
-            Future<?> future = AoTDWorkerManager.submit(
-                    "AoTD price recalculation: " + market.getId(),
-                    () -> runMarketPriceWorker(vanillaMarket, priceSpecs)
-            );
-            mtFutures.add(future);
-        }
-    }
-
-    private void runMarketPriceWorker(Market market, List<CommoditySpecAPI> priceSpecs) {
-        try (AoTDSupplyDemandData.MarketUpdateScope scope = AoTDSupplyDemandData.beginMarketUpdateBatch()) {
-            for (CommoditySpecAPI commoditySpec : priceSpecs) {
-                AoTDWorkerManager.checkpoint();
-                try {
-                    updateStockpileAndPriceOnce(market, commoditySpec);
-                } catch (Throwable ex) {
-                    Global.getLogger(AoTdMainWorkTask2.class).warn(
-                            "AoTD price worker failed for commodity " + commoditySpec.getId() +
-                                    " on market " + market.getId() + ". Skipping.", ex
-                    );
+        try (AoTDSupplyDemandData.MarketUpdateScope ignored = AoTDSupplyDemandData.beginMarketUpdateBatch()) {
+            if (priceDue) prepareMarketPriceStructure(market);
+            if (priceDue && !deliveryDriven) MarketRegistry.markDirty(market, MarketRegistry.PRICE_WORK_MASK);
+            long generation = MarketRegistry.getMarketDirtyGeneration(market);
+            if (!materializeMarketSupplyDemand(market)
+                    || generation != MarketRegistry.getMarketDirtyGeneration(market)) return;
+            if (priceDue) {
+                for (String demandClass : demandClasses) updateDemandClass(market, demandClass);
+                MarketRegistry.commitPrice(market, generation);
+            }
+            if (uiLocalMode) {
+                for (CommodityOnMarketAPI commodity : market.getCommoditiesCopy()) {
+                    if (commodity instanceof AoTDCommodityOnMarket local
+                            && !local.getSupplyDemandData().hasIndustryAllocation()) {
+                        AoTDCommodityMarketData.updateLocalAvailability(local);
+                    }
                 }
             }
-            AoTDWorkerManager.checkpoint();
+        } catch (RuntimeException failure) {
+            MarketRegistry.markDirty(market, MarketRegistry.PRICE_WORK_MASK);
+            Global.getLogger(AoTdMainWorkTask2.class).error(
+                    "Could not finish the local economy refresh for " + market.getId(), failure);
         }
     }
 
-    private void waitForMarketPriceWorkers() {
-        for (Future<?> future : mtFutures) {
-            if (future == null) continue;
-
-            try {
-                future.get();
-            } catch (Exception ex) {
-                Global.getLogger(AoTdMainWorkTask2.class).warn(
-                        "AoTD price worker failed.",
-                        ex
-                );
+    private void prepareMarketPriceStructure(Market market) {
+        boolean demandDataMissing = !(market.getDemandData() instanceof AoTDMarketDemandData);
+        boolean commodityRepairNeeded = false;
+        for (String demandClass : demandClasses) {
+            boolean hasAoTD = false;
+            for (CommodityOnMarket commodity : market.getCommoditiesWithClass(demandClass)) {
+                if (commodity instanceof AoTDCommodityOnMarket) {
+                    hasAoTD = true;
+                    break;
+                }
+            }
+            if (!hasAoTD) {
+                commodityRepairNeeded = true;
+                break;
             }
         }
+        if (!demandDataMissing && !commodityRepairNeeded) return;
+
+        long token =
+                SchedulerBridge.beforeMarketMutation(
+                        market, SchedulerBridge.MUTATION_COMMODITY_STRUCTURE);
+        boolean commodityStructureChanged = commodityRepairNeeded;
+        try {
+            commodityStructureChanged =
+                    AoTDEconomy.reconcileCommodityStructureWithoutRefresh(market);
+        } finally {
+            int dirtyMask =
+                    SchedulerBridge.DIRTY_DERIVED_ECONOMY
+                            | MarketRegistry.DIRTY_VALUE_STATE
+                            | MarketRegistry.DIRTY_PRICE
+                            | MarketRegistry.DIRTY_STOCKPILE;
+            if (commodityStructureChanged) dirtyMask |= SchedulerBridge.DIRTY_STRUCTURE;
+            SchedulerBridge.afterMarketMutation(token, market, dirtyMask, 0L);
+        }
+    }
+    private boolean materializeMarketSupplyDemand(Market market) {
+        AoTDIndustryData industryData = AoTDIndustryData.getInstance(market);
+        long generation = MarketRegistry.getMarketDirtyGeneration(market);
+        if (industryData.hasPublishedSupply(generation)) {
+            AoTDSupplyDemandData.usePublishedMarketSnapshot(market);
+            return true;
+        }
+        int published = AoTDSupplyDemandData.publishMarketSupplyDemand(market);
+        if (published < 0) return false;
+        industryData.recordSupplyPublication(generation);
+        AoTDEconomySemanticBaseline.operation("supply-demand.market-commodities", published);
+        return true;
     }
 
-    private void updateStockpileAndPriceOnce(Market market, CommoditySpecAPI commoditySpec) {
-        ensureRuntimeCollections();
-
-        if (market == null || commoditySpec == null) {
-            return;
-        }
-
-        String demandClass = commoditySpec.getDemandClass();
-        if (demandClass == null) {
-            return;
-        }
-
-        String key = market.getId() + '\u0000' + demandClass;
-        if (!processedMarketDemandClasses.add(key)) {
-            return;
-        }
-
-        aotdUpdateStockpileAndPrice(market, commoditySpec);
-    }
-
-    private static void notifyCommodityUpdated(String commodityId) {
-        List<EconomyAPI.EconomyUpdateListener> listeners =
-                new ArrayList<>(Global.getSector().getEconomy().getUpdateListeners());
-
-        for (EconomyAPI.EconomyUpdateListener listener : listeners) {
-            if (listener == null) continue;
-
-            if (listener.isEconomyListenerExpired()) {
-                Global.getSector().getEconomy().removeUpdateListener(listener);
-            } else {
-                listener.commodityUpdated(commodityId);
+    private LinkedHashSet<String> collectDemandClasses() {
+        LinkedHashSet<String> demandClasses = new LinkedHashSet<>();
+        for (String commodityId : aotdCommodities) {
+            CommoditySpecAPI spec = Global.getSettings().getCommoditySpec(commodityId);
+            if (spec != null && !spec.hasTag("nonecon") && spec.getDemandClass() != null) {
+                demandClasses.add(spec.getDemandClass());
             }
         }
+        return demandClasses;
     }
 
     private static void notifyCommoditiesUpdated(Collection<String> commodityIds) {
-        List<EconomyAPI.EconomyUpdateListener> listeners =
-                new ArrayList<>(Global.getSector().getEconomy().getUpdateListeners());
+        try (AoTDEconomySemanticBaseline.Scope ignored =
+                AoTDEconomySemanticBaseline.begin(
+                        "main-work.notify-all-commodity-listeners", null, "commodity-batch")) {
+            List<EconomyAPI.EconomyUpdateListener> listeners =
+                    new ArrayList<>(Global.getSector().getEconomy().getUpdateListeners());
 
-        for (String commodityId : commodityIds) {
-            for (EconomyAPI.EconomyUpdateListener listener : listeners) {
-                if (listener == null) continue;
+            for (String commodityId : commodityIds) {
+                for (EconomyAPI.EconomyUpdateListener listener : listeners) {
+                    if (listener == null) continue;
 
-                if (listener.isEconomyListenerExpired()) {
-                    Global.getSector().getEconomy().removeUpdateListener(listener);
-                } else {
-                    listener.commodityUpdated(commodityId);
+                    if (listener.isEconomyListenerExpired()) {
+                        AoTDEconomySemanticBaseline.operation(
+                                "listener.commodityUpdated.expired", 1L);
+                        Global.getSector().getEconomy().removeUpdateListener(listener);
+                    } else {
+                        AoTDEconomySemanticBaseline.operation("listener.commodityUpdated", 1L);
+                        listener.commodityUpdated(commodityId);
+                    }
                 }
             }
         }
@@ -568,25 +354,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
     @Override
     public boolean isDone() {
-        if (ENABLE_MULTITHREADED_VERSION) {
-            if (singleMarketToUpdate != null) {
-                return runOnce;
-            }
-
-            return aotdCommodities != null
-                    && mtMarketPrepDone
-                    && mtDataCreated
-                    && mtWorkersSubmitted
-                    && mtWorkersFinished
-                    && mtListenersNotified;
-        }
-
-        if (singleMarketToUpdate != null) {
-            return runOnce;
-        }
-
-        return aotdCommodities != null && aotdIndex >= aotdCommodities.size()
-                && structureEffects != null && structureEffects.isDone();
+        return done;
     }
 
     @Override
@@ -598,7 +366,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         return "AoTdMainWorkTask2";
     }
 
-    public static List<CommodityOnMarket> getCommoditiesWithSameDemandClass(String demandClass, Market market) {
+    public static List<CommodityOnMarket> getCommoditiesWithSameDemandClass(
+            String demandClass, Market market) {
         return new ArrayList<>(market.getCommoditiesWithClass(demandClass));
     }
 
@@ -613,8 +382,11 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             ReflectionUtilis.setPrivateVariableFromSuperclass("demandData", market, new AoTDMarketDemandData(market));
         }
 
-        List<CommodityOnMarket> sameClassCommodities =
-                getCommoditiesWithSameDemandClass(commoditySpec.getDemandClass(), market);
+        updateDemandClass(market, commoditySpec.getDemandClass());
+    }
+
+    private static void updateDemandClass(Market market, String demandClass) {
+        List<CommodityOnMarket> sameClassCommodities = getCommoditiesWithSameDemandClass(demandClass, market);
 
         if (sameClassCommodities.isEmpty()) {
             return;
@@ -629,14 +401,13 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         }
         if(!hasAoTDCommodity){
             AoTDEconomy.pruneCommoditiesThatMightAppear(market);
-            hasAoTDCommodity = true;
+            sameClassCommodities = getCommoditiesWithSameDemandClass(demandClass, market);
         }
 
         updateAoTDStocks(market, sameClassCommodities);
         // Recheck current quantities after refreshing supply/demand and shortage effects.
         // Never skip just one member of an active demand class.
         AoTDMarketDemandData demandData = (AoTDMarketDemandData) market.getDemandData();
-        String demandClass = commoditySpec.getDemandClass();
         InactivePriceState candidate = InactivePriceState.capture(market, sameClassCommodities);
         InactivePriceState previous = demandData.getInactivePrices().get(demandClass);
         if (candidate != null && candidate.matches(previous)) return;
@@ -649,76 +420,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         }
     }
 
-    /** Runtime-only memo for dormant demand classes; never serialized with the market. */
-    public static final class InactivePriceState {
-        private final Object[] identities;
-        private final float[] values;
-        private final String id, name, faction;
-
-        private InactivePriceState(Market market, Object[] identities, float[] values) {
-            this.identities = identities;
-            this.values = values;
-            id = market.getId(); name = market.getName(); faction = market.getFactionId();
-        }
-
-        static InactivePriceState capture(Market market, List<CommodityOnMarket> commodities) {
-            // Check eligibility first; active classes allocate no snapshot.
-            for (CommodityOnMarket base : commodities) {
-                if (!(base instanceof AoTDCommodityOnMarket commodity)) return null;
-                AoTDSupplyDemandData data = commodity.getSupplyDemandData();
-                if (data.getTotalRawUnitsFromSupply() != 0 || data.getTotalRawUnitsFromDemand() != 0
-                        || commodity.getMaxSupply() != 0 || commodity.getMaxDemand() != 0
-                        || commodity.getDef() != 0 || commodity.getExc() != 0
-                        || commodity.getDeficitQuantity() != 0 || commodity.getExcessQuantity() != 0
-                        || !commodity.getTradeMod().getFlatMods().isEmpty()
-                        || !commodity.getTradeModPlus().getFlatMods().isEmpty()
-                        || !commodity.getTradeModMinus().getFlatMods().isEmpty()
-                        || commodity.getTradeMod().getModifiedValue() != 0f
-                        || commodity.getTradeModPlus().getModifiedValue() != 0f
-                        || commodity.getTradeModMinus().getModifiedValue() != 0f) return null;
-            }
-            Object[] identities = new Object[commodities.size() * 6];
-            float[] values = new float[commodities.size() * 10 + 1];
-
-            values[0] = getMarketPriceWrapper(market, true);
-            int i = 0, v = 1;
-            for (CommodityOnMarket commodity : commodities) {
-                CommoditySpecAPI specAPI = Global.getSettings().getCommoditySpec(commodity.getId());
-                identities[i++] = commodity;
-                identities[i++] = commodity.getDemand();
-                identities[i++] = commodity.getDemandPrice();
-                identities[i++] = commodity.getSupplyPrice();
-                identities[i++] = specAPI;
-                identities[i++] = specAPI.getPriceVariability();
-                values[v++] = commodity.getStockpile();
-                values[v++] = commodity.getUtilityOnMarket();
-                values[v++] = commodity.getDemand().getDemand().getModifiedValue();
-                values[v++] = commodity.getGreed().getModifiedValue();
-                values[v++] = commodity.getPlayerDemandPriceMod().computeEffective(1f);
-                values[v++] = commodity.getPlayerSupplyPriceMod().computeEffective(1f);
-                values[v++] = commodity.isIllegal() ? 1f : 0f;
-                values[v++] = specAPI.getPriceVariability() == PriceVariability.V0 ? 1f : 0f;
-                values[v++] = specAPI.getBasePrice();
-                values[v++] = specAPI.getUtility();
-            }
-            for (float value : values) if (!Float.isFinite(value)) return null;
-            return new InactivePriceState(market, identities, values);
-        }
-
-        boolean matches(InactivePriceState other) {
-            if (other == null || !Objects.equals(id, other.id)
-                    || !Objects.equals(name, other.name)
-                    || !Objects.equals(faction, other.faction)
-                    || identities.length != other.identities.length
-                    || !Arrays.equals(values, other.values)) return false;
-            for (int i = 0; i < identities.length; i++) {
-                if (identities[i] != other.identities[i]) return false;
-            }
-            return true;
-        }
-    }
-
-    private static void updateAoTDStocks(Market market, List<CommodityOnMarket> sameClassCommodities) {
+    private static void updateAoTDStocks(
+            Market market, List<CommodityOnMarket> sameClassCommodities) {
         for (CommodityOnMarket commodity : sameClassCommodities) {
             if (!(commodity instanceof AoTDCommodityOnMarket aotdCommodity)) {
                 continue;
@@ -729,7 +432,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
             float rawSupply = Math.max(0f, data.getTotalRawUnitsFromSupply());
             float rawDemand = Math.max(0f, data.getTotalRawUnitsFromDemand());
-            float stableSharedSubmarketLimit = getAoTDStableSharedSubmarketLimit(market, aotdCommodity, rawSupply);
+            float stableSharedSubmarketLimit =
+                    getAoTDStableSharedSubmarketLimit(market, aotdCommodity, rawSupply);
 
             aotdCommodity.getExcDefData().applyDeficitDueToSuddenChangeOfDemand(aotdCommodity);
 
@@ -817,19 +521,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         return total;
     }
 
-    private static float getAoTDPricingStockpileReserve(float pricingBasis) {
-        float stock = Math.max(0f, pricingBasis);
-
-        return Math.max(
-                AOTD_REFERENCE_TRADE_QUANTITY * AOTD_PRICING_STOCKPILE_RESERVE_MIN_MULT,
-                stock * AOTD_PRICING_STOCKPILE_RESERVE_FRACTION
-        );
-    }
-
     private static void applyAoTDNeutralCurveAndCalibratedPriceMods(
-            MarketAPI market,
-            List<CommodityOnMarket> sameClassCommodities
-    ) {
+            MarketAPI market, List<CommodityOnMarket> sameClassCommodities) {
         AoTDClassPriceState state = buildAoTDClassPriceState(market, sameClassCommodities);
 
         /*
@@ -847,8 +540,9 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
          *   => repeated transactions naturally diminish through vanilla math
          */
         float curveTargetUtility =
-                state.classStockpileUtility +
-                        (state.classDemandUtility - state.classStockpileUtility) * AOTD_PRICE_CURVE_STATE_STRENGTH;
+                state.classStockpileUtility
+                        + (state.classDemandUtility - state.classStockpileUtility)
+                                * AOTD_PRICE_CURVE_STATE_STRENGTH;
 
         float demandCurve =
                 curveTargetUtility
@@ -862,34 +556,34 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                 continue;
             }
 
-            boolean noDemandOrSupply = commodity.getMaxDemand() <= 0 && commodity.getMaxSupply() <= 0;
+            boolean noDemandOrSupply =
+                    commodity.getMaxDemand() <= 0 && commodity.getMaxSupply() <= 0;
 
             if (noDemandOrSupply) {
-                commodity.getPlayerDemandPriceMod().modifyMult(
-                        CORE_MOD_ID,
-                        Economy.ECONOMY_NO_DEMAND_PRICE_MULT
-                );
+                commodity
+                        .getPlayerDemandPriceMod()
+                        .modifyMult(CORE_MOD_ID, Economy.ECONOMY_NO_DEMAND_PRICE_MULT);
             } else {
                 commodity.getPlayerDemandPriceMod().unmodifyMult(CORE_MOD_ID);
             }
 
-            setModifiedValueWithFlatMod(commodity.getDemand().getDemand(), CORE_MOD_ID, demandCurve);
-            setModifiedValueWithFlatMod(commodity.getGreed(), CORE_MOD_ID, Math.max(1f, demandCurve * AOTD_GREED_FRACTION));
+            setModifiedValueWithFlatMod(
+                    commodity.getDemand().getDemand(), CORE_MOD_ID, demandCurve);
+            setModifiedValueWithFlatMod(
+                    commodity.getGreed(),
+                    CORE_MOD_ID,
+                    Math.max(1f, demandCurve * AOTD_GREED_FRACTION));
 
             ensureAoTDPriceCalculators(aotdCommodity);
 
             aotdCommodity.updateCalc();
 
-            // applyAoTDVanillaPriceBands(aotdCommodity, state);
             applyCalibratedAoTDPlayerPriceMods(market, aotdCommodity, state);
         }
     }
 
     private static void applyCalibratedAoTDPlayerPriceMods(
-            MarketAPI market,
-            AoTDCommodityOnMarket commodity,
-            AoTDClassPriceState state
-    ) {
+            MarketAPI market, AoTDCommodityOnMarket commodity, AoTDClassPriceState state) {
         /*
          * Important rule for v3:
          *
@@ -907,8 +601,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
          */
         ensureAoTDPriceCalculators(commodity);
 
+        AoTDPriceTargets finalTargets = getAoTDPriceTargets(market, commodity, state);
         AoTDPriceTargets blankTargets = getAoTDBlankPriceTargets(market, commodity);
-        AoTDPriceTargets finalTargets = getAoTDPriceTargets(market, commodity, state, blankTargets);
 
         float minSell;
         float maxSell;
@@ -926,7 +620,10 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             minSell = AOTD_EXCESS_PRICE_FLOOR;
             maxSell = deficitMax;
             minBuy = AOTD_NORMAL_BUY_MIN;
-            maxBuy = Math.max(deficitMax / AOTD_MAX_RESELL_RETURN_MULT, commodity.isIllegal() ? AOTD_ILLEGAL_DEFICIT_CENTER_MAX : 2.00f);
+            maxBuy =
+                    Math.max(
+                            deficitMax / AOTD_MAX_RESELL_RETURN_MULT,
+                            commodity.isIllegal() ? AOTD_ILLEGAL_DEFICIT_CENTER_MAX : 2.00f);
         } else if (state.hasExcess) {
             /*
              * Excess starts cheap. Buying should climb back toward normal as the
@@ -960,18 +657,20 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         float demandWrapper = getMarketPriceWrapper(market, true);
         float supplyWrapper = getMarketPriceWrapper(market, false);
 
-        AoTDPriceTargets rawTargets = new AoTDPriceTargets(
-                finalTargets.sellMult / demandWrapper,
-                finalTargets.buyMult / supplyWrapper
-        );
+        AoTDPriceTargets rawTargets =
+                new AoTDPriceTargets(
+                        finalTargets.sellMult / demandWrapper,
+                        finalTargets.buyMult / supplyWrapper);
 
-        AoTDPriceTargets rawBlankTargets = new AoTDPriceTargets(
-                blankTargets.sellMult / demandWrapper,
-                blankTargets.buyMult / supplyWrapper
-        );
+        AoTDPriceTargets rawBlankTargets =
+                new AoTDPriceTargets(
+                        blankTargets.sellMult / demandWrapper,
+                        blankTargets.buyMult / supplyWrapper);
 
-        AoTDPriceTargets stateStartTargets = getAoTDStateStartTargets(market, commodity, state, blankTargets);
-        AoTDPriceTargets stateExtremeTargets = getAoTDStateExtremeTargets(market, commodity, state, blankTargets);
+        AoTDPriceTargets stateStartTargets =
+                getAoTDStateStartTargets(market, commodity, state, blankTargets);
+        AoTDPriceTargets stateExtremeTargets =
+                getAoTDStateExtremeTargets(market, commodity, state, blankTargets);
 
         configureAoTDCalculator(
                 commodity.getDemandPrice(),
@@ -988,8 +687,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                 stateStartTargets.sellMult / demandWrapper,
                 stateStartTargets.buyMult / supplyWrapper,
                 stateExtremeTargets.sellMult / demandWrapper,
-                stateExtremeTargets.buyMult / supplyWrapper
-        );
+                stateExtremeTargets.buyMult / supplyWrapper);
 
         configureAoTDCalculator(
                 commodity.getSupplyPrice(),
@@ -1006,8 +704,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                 stateStartTargets.sellMult / demandWrapper,
                 stateStartTargets.buyMult / supplyWrapper,
                 stateExtremeTargets.sellMult / demandWrapper,
-                stateExtremeTargets.buyMult / supplyWrapper
-        );
+                stateExtremeTargets.buyMult / supplyWrapper);
 
         commodity.getPlayerDemandPriceMod().unmodifyMult(AOTD_PRICE_MOD_ID);
         commodity.getPlayerSupplyPriceMod().unmodifyMult(AOTD_PRICE_MOD_ID);
@@ -1017,7 +714,9 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
          * the dynamic curve. Keep only the initial visible band for them.
          */
         if (commodity.getSpec().getPriceVariability() == PriceVariability.V0) {
-            commodity.getPlayerDemandPriceMod().modifyMult(AOTD_PRICE_MOD_ID, finalTargets.sellMult);
+            commodity
+                    .getPlayerDemandPriceMod()
+                    .modifyMult(AOTD_PRICE_MOD_ID, finalTargets.sellMult);
             commodity.getPlayerSupplyPriceMod().modifyMult(AOTD_PRICE_MOD_ID, finalTargets.buyMult);
         }
     }
@@ -1049,18 +748,12 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
     private static void ensureAoTDPriceCalculators(AoTDCommodityOnMarket commodity) {
         if (!(commodity.getDemandPrice() instanceof EffectivePriceCalculator)) {
             ReflectionUtilis.setPrivateVariableFromSuperclass(
-                    "demandPrice",
-                    commodity,
-                    new EffectivePriceCalculator(commodity)
-            );
+                    "demandPrice", commodity, new EffectivePriceCalculator(commodity));
         }
 
         if (!(commodity.getSupplyPrice() instanceof EffectivePriceCalculator)) {
             ReflectionUtilis.setPrivateVariableFromSuperclass(
-                    "supplyPrice",
-                    commodity,
-                    new EffectivePriceCalculator(commodity)
-            );
+                    "supplyPrice", commodity, new EffectivePriceCalculator(commodity));
         }
     }
 
@@ -1079,8 +772,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             float stateStartSellMult,
             float stateStartBuyMult,
             float stateExtremeSellMult,
-            float stateExtremeBuyMult
-    ) {
+            float stateExtremeBuyMult) {
         if (calculator instanceof EffectivePriceCalculator aotdCalculator) {
             aotdCalculator.setAoTDPriceModel(
                     targets.sellMult,
@@ -1103,12 +795,12 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                     stateStartSellMult,
                     stateStartBuyMult,
                     stateExtremeSellMult,
-                    stateExtremeBuyMult
-            );
+                    stateExtremeBuyMult);
         }
     }
 
-    private static AoTDClassPriceState buildAoTDClassPriceState(MarketAPI market, List<CommodityOnMarket> sameClassCommodities) {
+    private static AoTDClassPriceState buildAoTDClassPriceState(
+            MarketAPI market, List<CommodityOnMarket> sameClassCommodities) {
         AoTDClassPriceState state = new AoTDClassPriceState();
         String stateAnchorKey = getAoTDStateAnchorKey(sameClassCommodities);
 
@@ -1138,14 +830,16 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                 float currentDeficit = Math.max(0f, aotdCommodity.getDeficitQuantity());
                 float currentExcess = Math.max(0f, aotdCommodity.getExcessQuantity());
 
-                state.localTradeUtility += getAoTDLocalTradeQuantityForPricing(aotdCommodity) * utility;
+                state.localTradeUtility +=
+                        getAoTDLocalTradeQuantityForPricing(aotdCommodity) * utility;
 
                 state.rawDeficitUtility += Math.max(officialDeficit, currentDeficit) * utility;
                 state.rawExcessUtility += Math.max(officialExcess, currentExcess) * utility;
 
                 if (currentDeficit > currentExcess && currentDeficit >= AOTD_MIN_STATE_AMOUNT) {
                     state.deficitUtility += currentDeficit * utility;
-                } else if (currentExcess >= currentDeficit && currentExcess >= AOTD_MIN_STATE_AMOUNT) {
+                } else if (currentExcess >= currentDeficit
+                        && currentExcess >= AOTD_MIN_STATE_AMOUNT) {
                     state.excessUtility += currentExcess * utility;
                 }
             } else {
@@ -1179,26 +873,34 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         boolean localPlayerBoughtFromMarket = state.localTradeUtility < -0.0001f;
         boolean localPlayerSoldToMarket = state.localTradeUtility > 0.0001f;
 
-        if (state.rawExcessUtility <= 0.0001f && storedExcessAnchor > 0.0001f && localPlayerBoughtFromMarket) {
+        if (state.rawExcessUtility <= 0.0001f
+                && storedExcessAnchor > 0.0001f
+                && localPlayerBoughtFromMarket) {
             state.rawExcessUtility = storedExcessAnchor;
         }
-        if (state.rawDeficitUtility <= 0.0001f && storedDeficitAnchor > 0.0001f && localPlayerSoldToMarket) {
+        if (state.rawDeficitUtility <= 0.0001f
+                && storedDeficitAnchor > 0.0001f
+                && localPlayerSoldToMarket) {
             state.rawDeficitUtility = storedDeficitAnchor;
         }
 
-        boolean activeDeficit = state.deficitUtility > state.excessUtility
-                && state.deficitUtility >= AOTD_MIN_STATE_AMOUNT;
-        boolean activeExcess = state.excessUtility >= state.deficitUtility
-                && state.excessUtility >= AOTD_MIN_STATE_AMOUNT;
+        boolean activeDeficit =
+                state.deficitUtility > state.excessUtility
+                        && state.deficitUtility >= AOTD_MIN_STATE_AMOUNT;
+        boolean activeExcess =
+                state.excessUtility >= state.deficitUtility
+                        && state.excessUtility >= AOTD_MIN_STATE_AMOUNT;
 
-        boolean anchoredDeficit = !activeDeficit
-                && !activeExcess
-                && state.rawDeficitUtility > state.rawExcessUtility
-                && state.rawDeficitUtility >= AOTD_MIN_STATE_AMOUNT;
-        boolean anchoredExcess = !activeDeficit
-                && !activeExcess
-                && state.rawExcessUtility >= state.rawDeficitUtility
-                && state.rawExcessUtility >= AOTD_MIN_STATE_AMOUNT;
+        boolean anchoredDeficit =
+                !activeDeficit
+                        && !activeExcess
+                        && state.rawDeficitUtility > state.rawExcessUtility
+                        && state.rawDeficitUtility >= AOTD_MIN_STATE_AMOUNT;
+        boolean anchoredExcess =
+                !activeDeficit
+                        && !activeExcess
+                        && state.rawExcessUtility >= state.rawDeficitUtility
+                        && state.rawExcessUtility >= AOTD_MIN_STATE_AMOUNT;
 
         if (activeDeficit || anchoredDeficit) {
             /*
@@ -1213,12 +915,12 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
              */
             state.hasDeficit = true;
             state.mode = 1;
-            state.pressureDenom = getAoTDStatePressureAnchor(
-                    market,
-                    stateAnchorKey,
-                    state.mode,
-                    Math.max(state.rawDeficitUtility, state.deficitUtility)
-            );
+            state.pressureDenom =
+                    getAoTDStatePressureAnchor(
+                            market,
+                            stateAnchorKey,
+                            state.mode,
+                            Math.max(state.rawDeficitUtility, state.deficitUtility));
             state.classDemandUtility = state.classStockpileUtility + state.deficitUtility;
             state.pressure = aotdClamp(state.deficitUtility / state.pressureDenom, 0f, 1f);
         } else if (activeExcess || anchoredExcess) {
@@ -1239,13 +941,14 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
              */
             state.hasExcess = true;
             state.mode = -1;
-            state.pressureDenom = getAoTDStatePressureAnchor(
-                    market,
-                    stateAnchorKey,
-                    state.mode,
-                    Math.max(state.rawExcessUtility, state.excessUtility)
-            );
-            state.classDemandUtility = Math.max(1f, state.classStockpileUtility - state.excessUtility);
+            state.pressureDenom =
+                    getAoTDStatePressureAnchor(
+                            market,
+                            stateAnchorKey,
+                            state.mode,
+                            Math.max(state.rawExcessUtility, state.excessUtility));
+            state.classDemandUtility =
+                    Math.max(1f, state.classStockpileUtility - state.excessUtility);
             state.pressure = aotdClamp(state.excessUtility / state.pressureDenom, 0f, 1f);
         } else {
             state.pressureDenom = pressureDenom;
@@ -1260,12 +963,6 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         }
 
         return state;
-    }
-
-    private static void applyAoTDVanillaPriceBands(AoTDCommodityOnMarket commodity, AoTDClassPriceState state) {
-
-        aotdResetPriceBands(commodity.getDemandPrice());
-        aotdResetPriceBands(commodity.getSupplyPrice());
     }
 
     private static float getAoTDLocalTradeQuantityForPricing(AoTDCommodityOnMarket commodity) {
@@ -1300,7 +997,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
                     return trade;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             /* Different decompiled/API paths may not expose all three mods. */
         }
 
@@ -1313,9 +1010,10 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         }
 
         for (CommodityOnMarket commodity : sameClassCommodities) {
-            if (commodity == null || commodity.getId()==null) continue;
+            if (commodity == null || commodity.getId() == null) continue;
 
-            String demandClass = Global.getSettings().getCommoditySpec(commodity.getId()).getDemandClass();
+            String demandClass =
+                    Global.getSettings().getCommoditySpec(commodity.getId()).getDemandClass();
             if (demandClass != null && !demandClass.isEmpty()) {
                 return demandClass;
             }
@@ -1330,10 +1028,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
     }
 
     private static float getAoTDStoredStatePressureAnchor(
-            MarketAPI market,
-            String stateAnchorKey,
-            int mode
-    ) {
+            MarketAPI market, String stateAnchorKey, int mode) {
         if (market == null) {
             return 0f;
         }
@@ -1342,17 +1037,13 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             String key = AOTD_STATE_PRESSURE_ANCHOR_PREFIX + mode + "_" + stateAnchorKey;
             Object value = market.getMemoryWithoutUpdate().get(key);
             return value instanceof Number ? Math.max(0f, ((Number) value).floatValue()) : 0f;
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return 0f;
         }
     }
 
     private static float getAoTDStatePressureAnchor(
-            MarketAPI market,
-            String stateAnchorKey,
-            int mode,
-            float currentUtility
-    ) {
+            MarketAPI market, String stateAnchorKey, int mode, float currentUtility) {
         float safeCurrent = Math.max(0f, currentUtility);
         float fallback = Math.max(AOTD_REFERENCE_TRADE_QUANTITY, safeCurrent);
 
@@ -1363,7 +1054,8 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         try {
             String key = AOTD_STATE_PRESSURE_ANCHOR_PREFIX + mode + "_" + stateAnchorKey;
             Object value = market.getMemoryWithoutUpdate().get(key);
-            float stored = value instanceof Number ? Math.max(0f, ((Number) value).floatValue()) : 0f;
+            float stored =
+                    value instanceof Number ? Math.max(0f, ((Number) value).floatValue()) : 0f;
 
             /*
              * The anchor is the largest active state amount seen this month/window.
@@ -1377,7 +1069,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
             market.getMemoryWithoutUpdate().set(key, stored, 31f);
             return Math.max(AOTD_REFERENCE_TRADE_QUANTITY, stored);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return fallback;
         }
     }
@@ -1386,12 +1078,12 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             MarketAPI market,
             AoTDCommodityOnMarket commodity,
             AoTDClassPriceState state,
-            AoTDPriceTargets blankTargets
-    ) {
+            AoTDPriceTargets blankTargets) {
         if (state.hasDeficit) {
-            float start = commodity.isIllegal()
-                    ? AOTD_ILLEGAL_DEFICIT_CENTER_MIN
-                    : AOTD_DEFICIT_CENTER_MIN;
+            float start =
+                    commodity.isIllegal()
+                            ? AOTD_ILLEGAL_DEFICIT_CENTER_MIN
+                            : AOTD_DEFICIT_CENTER_MIN;
             return new AoTDPriceTargets(start, start);
         }
 
@@ -1403,8 +1095,7 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             MarketAPI market,
             AoTDCommodityOnMarket commodity,
             AoTDClassPriceState state,
-            AoTDPriceTargets blankTargets
-    ) {
+            AoTDPriceTargets blankTargets) {
         if (state.hasDeficit) {
             float max = getDeficitCenterMax(commodity);
             return new AoTDPriceTargets(max, max / AOTD_MAX_RESELL_RETURN_MULT);
@@ -1412,18 +1103,14 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
 
         if (state.hasExcess) {
             return new AoTDPriceTargets(
-                    AOTD_EXCESS_PRICE_FLOOR + AOTD_EXCESS_SELL_SPREAD,
-                    AOTD_EXCESS_PRICE_FLOOR
-            );
+                    AOTD_EXCESS_PRICE_FLOOR + AOTD_EXCESS_SELL_SPREAD, AOTD_EXCESS_PRICE_FLOOR);
         }
 
         return blankTargets;
     }
 
     private static AoTDPriceTargets getAoTDBlankPriceTargets(
-            MarketAPI market,
-            AoTDCommodityOnMarket commodity
-    ) {
+            MarketAPI market, AoTDCommodityOnMarket commodity) {
         float buyRoll = aotdStablePriceRoll(market, commodity.getId() + "_buy");
         float sellRoll = aotdStablePriceRoll(market, commodity.getId() + "_sell");
 
@@ -1434,19 +1121,19 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
     }
 
     private static AoTDPriceTargets getAoTDPriceTargets(
-            MarketAPI market,
-            AoTDCommodityOnMarket commodity,
-            AoTDClassPriceState state,
-            AoTDPriceTargets blankTargets
-    ) {
-        float blankBuy = blankTargets.buyMult;
-        float blankSell = blankTargets.sellMult;
+            MarketAPI market, AoTDCommodityOnMarket commodity, AoTDClassPriceState state) {
+        float buyRoll = aotdStablePriceRoll(market, commodity.getId() + "_buy");
+        float sellRoll = aotdStablePriceRoll(market, commodity.getId() + "_sell");
+
+        float blankBuy = aotdLerp(AOTD_NORMAL_BUY_MIN, AOTD_NORMAL_BUY_MAX, buyRoll);
+        float blankSell = aotdLerp(AOTD_NORMAL_SELL_MIN, AOTD_NORMAL_SELL_MAX, sellRoll);
 
         if (state.hasDeficit) {
             float deficitMax = getDeficitCenterMax(commodity);
-            float deficitStart = commodity.isIllegal()
-                    ? AOTD_ILLEGAL_DEFICIT_CENTER_MIN
-                    : AOTD_DEFICIT_CENTER_MIN;
+            float deficitStart =
+                    commodity.isIllegal()
+                            ? AOTD_ILLEGAL_DEFICIT_CENTER_MIN
+                            : AOTD_DEFICIT_CENTER_MIN;
 
             float pressure = aotdClamp(state.pressure, 0f, 1f);
             float center = aotdLerp(deficitStart, deficitMax, pressure);
@@ -1462,163 +1149,52 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
             float pressure = aotdClamp(state.pressure, 0f, 1f);
 
             float buy = aotdLerp(blankBuy, AOTD_EXCESS_PRICE_FLOOR, pressure);
-            float sell = aotdLerp(blankSell, AOTD_EXCESS_PRICE_FLOOR + AOTD_EXCESS_SELL_SPREAD, pressure);
+            float sell =
+                    aotdLerp(
+                            blankSell, AOTD_EXCESS_PRICE_FLOOR + AOTD_EXCESS_SELL_SPREAD, pressure);
 
             return new AoTDPriceTargets(sell, buy);
         }
 
-        return blankTargets;
-    }
-
-    private static float getDeficitCenterMin(AoTDCommodityOnMarket commodity) {
-        if (commodity.isIllegal()) {
-            return AOTD_ILLEGAL_DEFICIT_CENTER_MIN;
-        }
-
-        return AOTD_DEFICIT_CENTER_MIN;
+        return new AoTDPriceTargets(blankSell, blankBuy);
     }
 
     private static float getDeficitCenterMax(AoTDCommodityOnMarket commodity) {
         if (commodity.isIllegal()) {
-            float roll = aotdStablePriceRoll(commodity.getMarket(), commodity.getId() + "_illegal_deficit_max");
+            float roll =
+                    aotdStablePriceRoll(
+                            commodity.getMarket(), commodity.getId() + "_illegal_deficit_max");
             return aotdLerp(AOTD_ILLEGAL_DEFICIT_CENTER_MIN, AOTD_ILLEGAL_DEFICIT_CENTER_MAX, roll);
         }
 
         return AOTD_DEFICIT_CENTER_MAX;
     }
 
-    private static float getCorrectionMult(float currentTotal, float targetTotal) {
-        if (currentTotal <= 0f || targetTotal <= 0f) {
-            return 1f;
-        }
-
-        return aotdClamp(targetTotal / currentTotal, AOTD_MIN_CORRECTION_MULT, AOTD_MAX_CORRECTION_MULT);
-    }
-
-    private static AoTDPriceTargets targetsFromCenter(float center) {
-        return targetsFromNoImmediateProfitCenter(center);
-    }
-
-    private static AoTDPriceTargets targetsFromNoImmediateProfitCenter(float center) {
-        float halfSpread = AOTD_MIN_LOCAL_SPREAD * 0.5f;
-
-
-        return new AoTDPriceTargets(center - halfSpread, center + halfSpread);
-    }
-
-    private static void setModifiedValueWithFlatMod(MutableStat stat, String id, float targetValue) {
+    private static void setModifiedValueWithFlatMod(
+            MutableStat stat, String id, float targetValue) {
         stat.unmodifyFlat(id);
         float existingWithoutThisMod = stat.getModifiedValue();
         stat.modifyFlat(id, targetValue - existingWithoutThisMod);
     }
 
-    private static void applyVanillaPriceBands(CommodityOnMarket commodity, CommoditySpecAPI commoditySpec) {
-        commodity.updateCalc();
-
-        CommodityIconCounts counts = new CommodityIconCounts(commodity);
-        PriceCalculator demandPrice = commodity.getDemandPrice();
-        PriceCalculator supplyPrice = commodity.getSupplyPrice();
-
-        float deficit = counts.deficit;
-        float excess = counts.extra;
-        float stockpile = commodity.getStockpile();
-        float econUnit = commoditySpec.getEconUnit();
-
-        float deficitPriceIncrementPerUnit = Economy.DEFICIT_PRICE_INCR_PER_UNIT;
-        float excessPriceDecrementPerUnit = Economy.EXCESS_PRICE_DECR_PER_UNIT;
-        float deficitPriceMax = Economy.DEFICIT_PRICE_MULT_MAX;
-        float excessPriceMin = Economy.EXCESS_PRICE_MULT_MIN;
-
-        if (deficit > 0.0f) {
-            float threshold = stockpile + deficit * econUnit;
-            float mult = 1.0f + Math.max(1.0f, deficit) * deficitPriceIncrementPerUnit;
-
-            if (mult > deficitPriceMax) {
-                mult = deficitPriceMax;
-            }
-
-            demandPrice.setHighPriceThreshold(threshold);
-            demandPrice.setHighPriceMult(mult);
-
-            supplyPrice.setHighPriceThreshold(threshold);
-            supplyPrice.setHighPriceMult(mult);
-        } else {
-            demandPrice.setHighPriceThreshold(-1.0f);
-            demandPrice.setHighPriceMult(1.0f);
-
-            supplyPrice.setHighPriceThreshold(-1.0f);
-            supplyPrice.setHighPriceMult(1.0f);
-        }
-
-        float combinedTradeQuantity = commodity.getCombinedTradeModQuantity();
-        float tradeValue = commodity.getModValueForQuantity(combinedTradeQuantity);
-
-        if (deficit <= 0.0f && tradeValue > 0.0f) {
-            float incomingTrade =
-                    commodity.getTradeMod().getModifiedValue()
-                            + commodity.getTradeModPlus().getModifiedValue();
-
-            if (incomingTrade > 0.0f) {
-                float threshold = Math.max(0.0f, stockpile - excess * econUnit);
-                float mult = 1.0f + Math.max(1.0f, 1.0f) * deficitPriceIncrementPerUnit;
-
-                if (mult > deficitPriceMax) {
-                    mult = deficitPriceMax;
-                }
-
-                supplyPrice.setHighPriceThreshold(threshold);
-                supplyPrice.setHighPriceMult(mult);
-            }
-        }
-
-        if (excess > 0.0f) {
-            float threshold = stockpile - excess * econUnit;
-            if (threshold < 0.0f) {
-                threshold = 0.0f;
-            }
-
-            float mult = 1.0f - Math.max(1.0f, excess) * excessPriceDecrementPerUnit;
-            if (mult < excessPriceMin) {
-                mult = excessPriceMin;
-            }
-
-            demandPrice.setLowPriceThreshold(threshold);
-            demandPrice.setLowPriceMult(mult);
-
-            supplyPrice.setLowPriceThreshold(threshold);
-            supplyPrice.setLowPriceMult(mult);
-        } else {
-            demandPrice.setLowPriceThreshold(-1.0f);
-            demandPrice.setLowPriceMult(1.0f);
-
-            supplyPrice.setLowPriceThreshold(-1.0f);
-            supplyPrice.setLowPriceMult(1.0f);
-        }
-    }
-
-    private static void aotdResetPriceBands(PriceCalculator calculator) {
-        calculator.setHighPriceThreshold(-1f);
-        calculator.setHighPriceMult(1f);
-
-        calculator.setLowPriceThreshold(-1f);
-        calculator.setLowPriceMult(1f);
-    }
-
     private static float aotdStablePriceRoll(MarketAPI market, String commodityId) {
-        String seedString =
-                String.valueOf(market.getId()) + "|"
-                        + String.valueOf(market.getName()) + "|"
-                        + String.valueOf(market.getFactionId()) + "|"
-                        + commodityId;
-
-        int seed = seedString.hashCode();
+        int seed = appendHash(0, market.getId());
+        seed = appendHash(31 * seed + '|', market.getName());
+        seed = appendHash(31 * seed + '|', market.getFactionId());
+        seed = appendHash(31 * seed + '|', commodityId);
         seed ^= (seed << 13);
         seed ^= (seed >>> 17);
         seed ^= (seed << 5);
 
-        long randomState = (((long) seed ^ 0x5DEECE66DL) * 0x5DEECE66DL + 0xBL)
-                & ((1L << 48) - 1);
-        return (int) (randomState >>> 24) / ((float) (1 << 24));
+        // The first 24 random bits produced by java.util.Random(seed).nextFloat().
+        long next = ((seed ^ 0x5deece66dL) * 0x5deece66dL + 11) & ((1L << 48) - 1);
+        return (next >>> 24) / (float) (1 << 24);
+    }
+
+    private static int appendHash(int hash, String value) {
+        String text = String.valueOf(value);
+        for (int i = 0; i < text.length(); i++) hash = 31 * hash + text.charAt(i);
+        return hash;
     }
 
     private static float aotdLerp(float from, float to, float t) {
@@ -1633,19 +1209,32 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         float classDemandUtility;
         float classStockpileUtility;
         float classRawDemandUtility;
-        /** Original official state before local confirmed trade is applied. Used as pressure anchor. */
+
+        /**
+         * Original official state before local confirmed trade is applied. Used as pressure anchor.
+         */
         float rawDeficitUtility;
+
         float rawExcessUtility;
+
         /** Remaining state after local confirmed trade is applied. Used as current pressure. */
         float deficitUtility;
+
         float excessUtility;
-        /** Signed local player trade in utility units: positive = sold to market, negative = bought from market. */
+
+        /**
+         * Signed local player trade in utility units: positive = sold to market, negative = bought
+         * from market.
+         */
         float localTradeUtility;
+
         float pressure;
         boolean hasDeficit;
         boolean hasExcess;
+
         /** -1 = excess, 0 = blank, 1 = deficit. */
         int mode = 0;
+
         float pressureDenom = AOTD_REFERENCE_TRADE_QUANTITY;
     }
 
@@ -1656,6 +1245,119 @@ public class AoTdMainWorkTask2 extends MainWorkTask2 {
         AoTDPriceTargets(float sellMult, float buyMult) {
             this.sellMult = sellMult;
             this.buyMult = buyMult;
+        }
+    }
+
+    private AoTDStableStructureEconomyTask structureEffects;
+
+    private static void processMarketReapplyStageImpl(MarketAPI market) {
+        if (market == null) return;
+
+        AoTDRecipeCondition.ensure(market);
+        market.reapplyConditions();
+
+        AoTDIndustryData data = AoTDIndustryData.getInstance(market);
+        data.checkForNewIndustries(market);
+        for (Industry industry : market.getIndustries()) {
+            if (!data.isPending(industry.getId())) {
+                AoTDRecipeCondition.reapplyIndustry(industry);
+            } else if (industry.getDemandReductionFromOther().getFlatStatMod(AoTDIndustryData.source) == null) {
+                AoTDUpdateMarketAgainTask.applyPendingIndustrySuppression(industry);
+            }
+        }
+    }
+
+    public static void refreshMarketCommodityData(MarketAPI market) {
+        tryRefreshMarketCommodityData(market);
+    }
+
+    public static boolean tryRefreshMarketCommodityData(MarketAPI market) {
+        boolean live = MarketRegistry.lookupMarket(market.getId()) == market;
+        if (live) {
+            MarketRegistry.markDirty(market, MarketRegistry.DIRTY_VALUE_STATE | MarketRegistry.DIRTY_TRADE
+                    | MarketRegistry.PRICE_WORK_MASK);
+        }
+        processMarketReapplyStageImpl(market);
+        long generation = MarketRegistry.getMarketDirtyGeneration(market);
+        if (AoTDSupplyDemandData.tryUpdateSupplyDemandDataAcrossMarket(market)
+                != AoTDSupplyDemandData.RefreshStatus.READY) return false;
+        for (CommodityOnMarketAPI commodity : market.getCommoditiesCopy()) {
+            if (commodity instanceof AoTDCommodityOnMarket local) {
+                local.getExcDefData().applyDeficitDueToSuddenChangeOfDemand(local);
+            }
+        }
+        AoTDIndustryData industryData = AoTDIndustryData.getInstance(market);
+        industryData.recordSupplyPublication(generation);
+        if (live) MarketRegistry.commitMaterializedState(market, generation);
+        return true;
+    }
+
+    /** Runtime-only memo for dormant demand classes; never serialized with the market. */
+    public static final class InactivePriceState {
+        private final Object[] identities;
+        private final float[] values;
+        private final String id, name, faction;
+
+        private InactivePriceState(Market market, Object[] identities, float[] values) {
+            this.identities = identities;
+            this.values = values;
+            id = market.getId(); name = market.getName(); faction = market.getFactionId();
+        }
+
+        static InactivePriceState capture(Market market, List<CommodityOnMarket> commodities) {
+            // Check eligibility first; active classes allocate no snapshot.
+            for (CommodityOnMarket base : commodities) {
+                if (!(base instanceof AoTDCommodityOnMarket commodity)) return null;
+                AoTDSupplyDemandData data = commodity.getSupplyDemandData();
+                if (data.getTotalRawUnitsFromSupply() != 0 || data.getTotalRawUnitsFromDemand() != 0
+                        || commodity.getMaxSupply() != 0 || commodity.getMaxDemand() != 0
+                        || commodity.getDef() != 0 || commodity.getExc() != 0
+                        || commodity.getDeficitQuantity() != 0 || commodity.getExcessQuantity() != 0
+                        || !commodity.getTradeMod().getFlatMods().isEmpty()
+                        || !commodity.getTradeModPlus().getFlatMods().isEmpty()
+                        || !commodity.getTradeModMinus().getFlatMods().isEmpty()
+                        || commodity.getTradeMod().getModifiedValue() != 0f
+                        || commodity.getTradeModPlus().getModifiedValue() != 0f
+                        || commodity.getTradeModMinus().getModifiedValue() != 0f) return null;
+            }
+            Object[] identities = new Object[commodities.size() * 6];
+            float[] values = new float[commodities.size() * 10 + 1];
+
+            values[0] = getMarketPriceWrapper(market, true);
+            int i = 0, v = 1;
+            for (CommodityOnMarket commodity : commodities) {
+                CommoditySpecAPI specAPI = Global.getSettings().getCommoditySpec(commodity.getId());
+                identities[i++] = commodity;
+                identities[i++] = commodity.getDemand();
+                identities[i++] = commodity.getDemandPrice();
+                identities[i++] = commodity.getSupplyPrice();
+                identities[i++] = specAPI;
+                identities[i++] = specAPI.getPriceVariability();
+                values[v++] = commodity.getStockpile();
+                values[v++] = commodity.getUtilityOnMarket();
+                values[v++] = commodity.getDemand().getDemand().getModifiedValue();
+                values[v++] = commodity.getGreed().getModifiedValue();
+                values[v++] = commodity.getPlayerDemandPriceMod().computeEffective(1f);
+                values[v++] = commodity.getPlayerSupplyPriceMod().computeEffective(1f);
+                values[v++] = commodity.isIllegal() ? 1f : 0f;
+                values[v++] = specAPI.getPriceVariability() == PriceVariability.V0 ? 1f : 0f;
+                values[v++] = specAPI.getBasePrice();
+                values[v++] = specAPI.getUtility();
+            }
+            for (float value : values) if (!Float.isFinite(value)) return null;
+            return new InactivePriceState(market, identities, values);
+        }
+
+        boolean matches(InactivePriceState other) {
+            if (other == null || !Objects.equals(id, other.id)
+                    || !Objects.equals(name, other.name)
+                    || !Objects.equals(faction, other.faction)
+                    || identities.length != other.identities.length
+                    || !Arrays.equals(values, other.values)) return false;
+            for (int i = 0; i < identities.length; i++) {
+                if (identities[i] != other.identities[i]) return false;
+            }
+            return true;
         }
     }
 }

@@ -22,6 +22,22 @@ public class AoTDExcDefData {
 
     public MutableStatWithTempMods excess = new MutableStatWithTempMods(0f);
     public MutableStatWithTempMods deficit = new MutableStatWithTempMods(0f);
+    private transient AoTDAvailableStat owner;
+
+    void bindOwner(AoTDAvailableStat owner) {
+        this.owner = owner;
+    }
+
+    public void addTimedTradeModifier(boolean isExcess, float days, String source, String desc, float amount) {
+        (isExcess ? excess : deficit).addTemporaryModFlat(days, source, desc, amount);
+        if (owner != null) owner.refreshTemporalWork();
+    }
+
+    public void removeTimedTradeModifier(boolean isExcess, String source) {
+        (isExcess ? excess : deficit).removeTemporaryMod(source);
+        if (owner != null) owner.refreshTemporalWork();
+    }
+
     public float recordedDemandFromNonPendingThisMonth = 0f;
     public int deficitConsequtiveMonths = 0;
     public void recordDemandForThisMonth(AoTDCommodityOnMarket commodity){
@@ -45,9 +61,9 @@ public class AoTDExcDefData {
     }
 
     public void applyIsolationTrade(int deficitAmt, int excessAmt, AoTDCommodityOnMarket com) {
-        deficit.removeTemporaryMod(EXT_TRADE_ID);
-        excess.removeTemporaryMod(EXT_TRADE_ID);
-        deficit.removeTemporaryMod(DEF_FROM_NEW_IND);
+        removeTimedTradeModifier(false, EXT_TRADE_ID);
+        removeTimedTradeModifier(true, EXT_TRADE_ID);
+        removeTimedTradeModifier(false, DEF_FROM_NEW_IND);
         clearIsolationTrade();
         if (deficitAmt > 0) {
             deficit.modifyFlat(ISOLATION_TRADE_ID, deficitAmt, "Unmet demand due to system isolation.");
@@ -98,16 +114,16 @@ public class AoTDExcDefData {
         else{
             deficitConsequtiveMonths = 0;
         }
-        deficit.removeTemporaryMod(EXT_TRADE_ID);
+        removeTimedTradeModifier(false, EXT_TRADE_ID);
         LinkedHashSet<String>toRemove = new LinkedHashSet<>();
         for (Map.Entry<String, MutableStat.StatMod> flatMod : deficit.getFlatMods().entrySet()) {
             if(flatMod.getKey().contains("aotd_shortage_counter")){
                 toRemove.add(flatMod.getKey());
             }
         }
-        toRemove.forEach(x->deficit.removeTemporaryMod(x));
-        deficit.removeTemporaryMod(DEF_FROM_NEW_IND);
-        excess.removeTemporaryMod(EXT_TRADE_ID);
+        toRemove.forEach(x->removeTimedTradeModifier(false, x));
+        removeTimedTradeModifier(false, DEF_FROM_NEW_IND);
+        removeTimedTradeModifier(true, EXT_TRADE_ID);
     }
 
     public void applyExternalTrade(int deficitAmt, int excessAmt, float days, AoTDCommodityOnMarket com) {
@@ -116,8 +132,8 @@ public class AoTDExcDefData {
             return;
         }
         clearIsolationTrade();
-        if (deficitAmt > 0) deficit.addTemporaryModFlat(days, EXT_TRADE_ID,"Unable to import due to Global Deficit.", deficitAmt);
-        else deficit.removeTemporaryMod(EXT_TRADE_ID);
+        if (deficitAmt > 0) addTimedTradeModifier(false, days, EXT_TRADE_ID,"Unable to import due to Global Deficit.", deficitAmt);
+        else removeTimedTradeModifier(false, EXT_TRADE_ID);
 
         if (excessAmt > 0) {
             if(com.getSpec().hasTag(AoTDTradeTags.AOTD_DOES_NOT_HAVE_EXCESS)){
@@ -125,12 +141,12 @@ public class AoTDExcDefData {
             }
             else{
                 if(com.getSpec().hasTag(AoTDTradeTags.AOTD_NO_ONE_BUYS_OUTSIDE)){
-                    excess.addTemporaryModFlat(days, EXT_TRADE_ID,"Unable to export due to Global Excess.", excessAmt);
+                    addTimedTradeModifier(true, days, EXT_TRADE_ID,"Unable to export due to Global Excess.", excessAmt);
                 }
                 else{
                     int soldMax = excessAmt/2;
                     AoTDTradeManager.getInstance().getMarketData(com.getMarket()).addExtraSold(com.getSpec().getId(),soldMax);
-                    excess.addTemporaryModFlat(days, EXT_TRADE_ID,"Unable to export due to Global Excess.", soldMax);
+                    addTimedTradeModifier(true, days, EXT_TRADE_ID,"Unable to export due to Global Excess.", soldMax);
 
                 }
 
@@ -140,44 +156,19 @@ public class AoTDExcDefData {
 
         }
 
-        else excess.removeTemporaryMod(EXT_TRADE_ID);
+        else removeTimedTradeModifier(true, EXT_TRADE_ID);
     }
-    public void applyDeficitDueToSuddenChangeOfDemand(AoTDCommodityOnMarket commodity){
-        if (AoTDIsolationUtils.isIsolated(commodity.getMarket())) {
-            deficit.removeTemporaryMod(DEF_FROM_NEW_IND);
-            return;
-        }
 
-        int currDemand = commodity.getSupplyDemandData().getDemandExceptPendingIndustries(commodity.getMarket());
-
-        int recoreded = (int) recordedDemandFromNonPendingThisMonth;
-        if(AoTDEconomy.runningPrePlayerEconomy){
-            this.recordedDemandFromNonPendingThisMonth = currDemand;
-            return;
-        }
-        //This is to prevent early stage deficits due to placement of industries via other mods
-        if(!commodity.getMarket().isPlayerOwned()&& Global.getSector().getClock().getMonth()<=3&&Global.getSector().getClock().getCycle()<=206){
-            this.recordedDemandFromNonPendingThisMonth = currDemand;
-            return;
-        }
-        int diff =currDemand - recoreded;
-        if(commodity.getSpec().getId().equals(Commodities.SUPPLIES)){
-            String hehe = "ege";
-        }
-        if(diff>0){
-            deficit.addTemporaryModFlat(31,DEF_FROM_NEW_IND,"Sudden surge of demand", diff);
-        }
-        else{
-            deficit.removeTemporaryMod(DEF_FROM_NEW_IND);
-        }
-
+    /** Compatibility entry point for non-price callers. */
+    public void applyDeficitDueToSuddenChangeOfDemand(AoTDCommodityOnMarket commodity) {
+        commitPreparedSuddenDemandUpdate(prepareDeficitDueToSuddenChangeOfDemand(commodity));
     }
 
 
 
     /** Adds/refreshes a temporary excess mod. */
     public void setExcess(int excessAmount, AoTDCommodityOnMarket commodity, float days, String id) {
-        this.excess.addTemporaryModFlat(days, id,"Unable to export due to Global Excess.", excessAmount);
+        addTimedTradeModifier(true, days, id,"Unable to export due to Global Excess.", excessAmount);
     }
 
     public int getDeficit() {
@@ -186,7 +177,7 @@ public class AoTDExcDefData {
 
     /** Adds/refreshes a temporary deficit mod. */
     public void setDeficit(int deficitAmount, AoTDCommodityOnMarket commodity, float days, String id) {
-        this.deficit.addTemporaryModFlat(days, id,"Unable to import due to Global Deficit.", deficitAmount);
+        addTimedTradeModifier(false, days, id,"Unable to import due to Global Deficit.", deficitAmount);
     }
 
     public int setstockPileRecordedWhenEventHappened(int stockPile) {
@@ -224,5 +215,100 @@ public class AoTDExcDefData {
     public void advance(float days) {
         excess.advance(days);
         deficit.advance(days);
+        if (owner != null) owner.refreshTemporalWork();
+    }
+
+
+    /**
+     * Builds the sudden-demand change without mutating the live commodity. The price pipeline
+     * carries this proposal with the snapshot and only applies it after the work ticket has passed
+     * generation validation.
+     */
+    public PreparedSuddenDemandUpdate prepareDeficitDueToSuddenChangeOfDemand(
+            AoTDCommodityOnMarket commodity) {
+        int currentDemand =
+                commodity
+                        .getSupplyDemandData()
+                        .getDemandExceptPendingIndustries(commodity.getMarket());
+        int recorded = (int) recordedDemandFromNonPendingThisMonth;
+
+        boolean isolated = AoTDIsolationUtils.isIsolated(commodity.getMarket());
+        boolean recordOnly = !isolated && (
+                AoTDEconomy.runningPrePlayerEconomy
+                        || (!commodity.getMarket().isPlayerOwned()
+                                && Global.getSector().getClock().getMonth() <= 3
+                                && Global.getSector().getClock().getCycle() <= 206));
+
+        int oldModifier = getFlatModifierInt(deficit, DEF_FROM_NEW_IND);
+        int nextModifier = oldModifier;
+        boolean replaceModifier = false;
+        if (!recordOnly) {
+            int diff = currentDemand - recorded;
+            nextModifier = isolated ? 0 : Math.max(0, diff);
+            replaceModifier = true;
+        }
+
+        int projectedDeficitRaw = deficit.getModifiedInt();
+        if (replaceModifier) {
+            projectedDeficitRaw = projectedDeficitRaw - oldModifier + nextModifier;
+        }
+        int projectedEffectiveDeficit = Math.max(0, projectedDeficitRaw - excess.getModifiedInt());
+        int projectedEffectiveExcess = Math.max(0, excess.getModifiedInt() - projectedDeficitRaw);
+
+        return new PreparedSuddenDemandUpdate(
+                this,
+                recordOnly ? currentDemand : recorded,
+                nextModifier,
+                replaceModifier,
+                projectedEffectiveDeficit,
+                projectedEffectiveExcess);
+    }
+
+
+    /** Applies a previously prepared change after generation validation. */
+    public void commitPreparedSuddenDemandUpdate(PreparedSuddenDemandUpdate prepared) {
+        if (prepared == null || prepared.owner != this) {
+            throw new IllegalArgumentException(
+                    "Prepared sudden-demand update belongs to another owner");
+        }
+        recordedDemandFromNonPendingThisMonth = prepared.recordedDemand;
+        if (!prepared.replaceModifier) return;
+        if (prepared.modifierAmount > 0) {
+            addTimedTradeModifier(false,
+                    31, DEF_FROM_NEW_IND, "Sudden surge of demand", prepared.modifierAmount);
+        } else {
+            removeTimedTradeModifier(false, DEF_FROM_NEW_IND);
+        }
+    }
+
+
+    private static int getFlatModifierInt(MutableStat stat, String modifierId) {
+        MutableStat.StatMod mod = stat.getFlatMods().get(modifierId);
+        return mod == null ? 0 : Math.round(mod.value);
+    }
+
+
+    public static final class PreparedSuddenDemandUpdate {
+        private final AoTDExcDefData owner;
+        public final int recordedDemand;
+        public final int modifierAmount;
+        public final boolean replaceModifier;
+        public final int projectedEffectiveDeficit;
+        public final int projectedEffectiveExcess;
+
+        private PreparedSuddenDemandUpdate(
+                AoTDExcDefData owner,
+                int recordedDemand,
+                int modifierAmount,
+                boolean replaceModifier,
+                int projectedEffectiveDeficit,
+                int projectedEffectiveExcess) {
+            this.owner = owner;
+            this.recordedDemand = recordedDemand;
+            this.modifierAmount = modifierAmount;
+            this.replaceModifier = replaceModifier;
+            this.projectedEffectiveDeficit = projectedEffectiveDeficit;
+            this.projectedEffectiveExcess = projectedEffectiveExcess;
+        }
     }
 }

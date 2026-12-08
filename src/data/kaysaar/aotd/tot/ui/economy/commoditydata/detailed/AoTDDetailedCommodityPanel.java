@@ -72,18 +72,7 @@ public class AoTDDetailedCommodityPanel implements ExtendedUIPanelPlugin {
         tlContent.addPara(Global.getSettings().getDescription(spec.getId(), Description.Type.RESOURCE).getText1(), 3f);
         tlContent.addSectionHeading("Estimated Earnings from Trade", colorFaction.getBaseUIColor(), colorFaction.getDarkUIColor(), Alignment.MID, 5f);
 
-        int am = 0;
-        if (factionId.equals(Factions.NEUTRAL)) {
-            for (FactionAPI factionAPI : AoTDToolboxMisc.getFactionsInEconomy()) {
-                for (MarketAPI factionMarket : Misc.getFactionMarkets(factionAPI)) {
-                    am += AoTDToolboxMisc.getExpectedMonthlyIncomeFromCommodity(AoTDCommodityOnMarket.getComMarketInstanceSave(factionMarket,commodityId));
-                }
-            }
-        } else {
-            for (MarketAPI factionMarket : Misc.getFactionMarkets(factionId)) {
-                am += AoTDToolboxMisc.getExpectedMonthlyIncomeFromCommodity(AoTDCommodityOnMarket.getComMarketInstanceSave(factionMarket,commodityId));
-            }
-        }
+        int am = AoTDToolboxMisc.getExpectedCommodityIncomeForFaction(commodityId, factionId);
         if (am > 0) {
             if (factionId.equals(Factions.NEUTRAL)) {
                 tlContent.addPara("Trade value of entire sector is estimated to be around %s.", 3f, Color.ORANGE, Misc.getDGSCredits(am), spec.getName());

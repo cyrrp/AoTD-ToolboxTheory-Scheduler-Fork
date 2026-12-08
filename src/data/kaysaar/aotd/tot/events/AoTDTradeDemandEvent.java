@@ -430,7 +430,7 @@ public class AoTDTradeDemandEvent extends BaseTradeEvent {
                 AoTDSupplyDemandData data = getData(commodity);
                 if (data == null) continue;
                 // Include hidden or captured markets when checking for an existing event.
-                activeSources.addAll(data.additionalDemand.getFlatMods().keySet());
+                activeSources.addAll(data.additionalDemand.getSources());
                 if (market.isHidden()) continue;
 
                 CommoditySpecAPI spec = Global.getSettings().getCommoditySpec(commodity.getId());

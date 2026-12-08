@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.ui.commoditypanel;
 
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
 import ashlib.data.plugins.ui.models.ExtendedUIPanelPlugin;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
@@ -57,6 +58,12 @@ public class AoTDCommodityPanel implements ExtendedUIPanelPlugin {
 
     @Override
     public void createUI() {
+        if (!market.getIndustries().equals(displayedIndustries)) {
+            if (displayedIndustries != null || MarketRegistry.needsMaterializedReconciliation(market)) {
+                if (!AoTdMainWorkTask2.tryRefreshMarketCommodityData(market)) return;
+            }
+            displayedIndustries = new ArrayList<>(market.getIndustries());
+        }
         if(contentPanel!=null){
             if(table!=null){
                 contentPanel.removeComponent(table.mainPanel);
@@ -64,15 +71,10 @@ public class AoTDCommodityPanel implements ExtendedUIPanelPlugin {
             mainPanel.removeComponent(contentPanel);
         }
         contentPanel = Global.getSettings().createCustom(mainPanel.getPosition().getWidth(),mainPanel.getPosition().getHeight(),null);
-        if (!market.getIndustries().equals(displayedIndustries)) {
-            AoTdMainWorkTask2.refreshMarketCommodityData(market);
-            displayedIndustries = new ArrayList<>(market.getIndustries());
-        }
         displayedRevision = AoTDIndustryData.getInstance(market).commodityDataRevision;
         ArrayList<AoTDCommodityOnMarket>commodities = new ArrayList<>();
         for (CommodityOnMarketAPI commodityOnMarketAPI : market.getCommoditiesCopy()) {
             if(commodityOnMarketAPI instanceof AoTDCommodityOnMarket com){
-                com.getSupplyDemandData().updateSupplyDemandData(market);
                 commodities.add(com);
             }
         }
@@ -147,7 +149,7 @@ public class AoTDCommodityPanel implements ExtendedUIPanelPlugin {
         if(this.parent!=null){
             this.parent =null;
         }
-        this.table.clearUI();
+        if (this.table != null) this.table.clearUI();
 
     }
 

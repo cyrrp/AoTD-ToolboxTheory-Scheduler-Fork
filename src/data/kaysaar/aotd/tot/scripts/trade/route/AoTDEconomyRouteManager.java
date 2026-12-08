@@ -409,8 +409,7 @@ public class AoTDEconomyRouteManager extends EconomyFleetRouteManager {
                 if (!personnel) continue;
             } else if (!cargo) continue;
             AoTDCommodityOnMarket com = AoTDCommodityOnMarket.getComMarketInstanceSave(market, curr.cargo);
-            if (excess) com.getExcDefData().excess.addTemporaryModFlat(60f, id, "Recent Shipment Lost", curr.units);
-            else com.getExcDefData().deficit.addTemporaryModFlat(60f, id, "Recent Shipment Lost", curr.units);
+            com.getExcDefData().addTimedTradeModifier(excess, 60f, id, "Recent Shipment Lost", curr.units);
             AoTdMainWorkTask2.aotdUpdateStockpileAndPrice(com.getMarket(), com.getSpec());
         }
     }

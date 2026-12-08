@@ -3,7 +3,6 @@ package data.kaysaar.aotd.tot.ui.core.onhover;
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.Industry;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
-import com.fs.starfarer.api.combat.MutableStat;
 import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.TooltipMakerAPI;
 import com.fs.starfarer.api.util.Misc;
@@ -13,7 +12,9 @@ import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
 
 import java.awt.*;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 
 public class IncomePanelOnHover implements TooltipMakerAPI.TooltipCreator {
@@ -34,7 +35,14 @@ public class IncomePanelOnHover implements TooltipMakerAPI.TooltipCreator {
     @Override
     public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
         tooltip.addTitle("Monthly Income & Upkeep",marketAPI.getFaction().getBaseUIColor());
-        tooltip.addPara("The net income for this colony is expected to be around %s",5f, Color.ORANGE, Misc.getDGSCredits(AoTDToolboxMisc.getExpectedMonthlyNetIncomeFromMarket(marketAPI)));
+        var estimates = new IdentityHashMap<AoTDCommodityOnMarket, CommodityIncome>();
+        double exports = 0;
+        for (CommodityOnMarketAPI commodity : marketAPI.getAllCommodities()) {
+            if (commodity instanceof AoTDCommodityOnMarket com) {
+                exports += estimates.computeIfAbsent(com, CommodityIncome::estimate).expected();
+            }
+        }
+        tooltip.addPara("The net income for this colony is expected to be around %s",5f, Color.ORANGE, Misc.getDGSCredits(AoTDToolboxMisc.getExpectedMonthlyNetIncomeFromMarket(marketAPI, exports)));
         tooltip.addPara("Income multiplier: %s",5f,Color.ORANGE,Math.round(marketAPI.getIncomeMult().getModifiedValue()*100)+"%");
         tooltip.addStatModGrid(getTooltipWidth(tooltipParam), 50.0F, 10f, 3f,      marketAPI.getIncomeMult(),true,null);
         tooltip.addPara("*Income multiplier does only apply to income of market's industries!",Misc.getGrayColor(),5f);
@@ -52,20 +60,16 @@ public class IncomePanelOnHover implements TooltipMakerAPI.TooltipCreator {
                 return o2.getIncome().getModifiedInt()-o1.getIncome().getModifiedInt();
             }
         }).toList();
-        List<CommodityOnMarketAPI>coms = marketAPI.getCommoditiesCopy().stream().sorted(new Comparator<CommodityOnMarketAPI>() {
-            @Override
-            public int compare(CommodityOnMarketAPI o1, CommodityOnMarketAPI o2) {
-                return AoTDToolboxMisc.getExpectedMonthlyIncomeFromCommodity((AoTDCommodityOnMarket) o2)-AoTDToolboxMisc.getExpectedMonthlyIncomeFromCommodity((AoTDCommodityOnMarket) o1);
-            }
-        }).toList();
+        var incomes = sortedCommodityIncome(marketAPI.getCommoditiesCopy(), estimates);
+
         for (Industry industry : industryList) {
             totalIncomeFromLocal+=industry.getIncome().getModifiedInt();
             upkeep += industry.getUpkeep().getModifiedInt();
         }
-        for (CommodityOnMarketAPI com : coms) {
-            totalIncomeFromLocalTrade+=AoTDToolboxMisc.getGuaranteedExportIncome((AoTDCommodityOnMarket) com);
-            totalIncomeFromExpectedTrade += AoTDToolboxMisc.getSpeculatedExportIncome((AoTDCommodityOnMarket) com);
-            totalIncomeFromContracts += AoTDToolboxMisc.getSpeculatedExportIncomeFromContracts((AoTDCommodityOnMarket) com);
+        for (CommodityIncome income : incomes) {
+            totalIncomeFromLocalTrade += income.guaranteed();
+            totalIncomeFromExpectedTrade += income.external();
+            totalIncomeFromContracts += income.contracts();
         }
         if(totalIncomeFromLocal>0||totalIncomeFromLocalTrade>0){
             tooltip.addSectionHeading("Guaranteed Income",marketAPI.getFaction().getBaseUIColor(),marketAPI.getFaction().getDarkUIColor(), Alignment.MID,5f);
@@ -98,5 +102,28 @@ public class IncomePanelOnHover implements TooltipMakerAPI.TooltipCreator {
         }
 
 
+    }
+    record CommodityIncome(int guaranteed, int external, int contracts, int expected) {
+        CommodityIncome(int guaranteed, int external, int contracts) {
+            this(guaranteed, external, contracts, guaranteed + external + contracts);
+        }
+
+        static CommodityIncome estimate(AoTDCommodityOnMarket com) {
+            return new CommodityIncome(AoTDToolboxMisc.getGuaranteedExportIncome(com),
+                    AoTDToolboxMisc.getSpeculatedExportIncome(com),
+                    AoTDToolboxMisc.getSpeculatedExportIncomeFromContracts(com));
+        }
+    }
+
+    static List<CommodityIncome> sortedCommodityIncome(List<CommodityOnMarketAPI> commodities,
+            IdentityHashMap<AoTDCommodityOnMarket, CommodityIncome> estimates) {
+        var incomes = new ArrayList<CommodityIncome>(commodities.size());
+        for (CommodityOnMarketAPI commodity : commodities) {
+            var com = (AoTDCommodityOnMarket) commodity;
+            // Reconciliation can introduce commodities between the headline and breakdown.
+            incomes.add(estimates.computeIfAbsent(com, CommodityIncome::estimate));
+        }
+        incomes.sort((left, right) -> right.expected() - left.expected());
+        return incomes;
     }
 }

@@ -1,0 +1,19 @@
+# Changelog
+
+## 2.0.1-spp1
+
+- Rebuilt Theory of Toolbox from all 351 upstream 2.0.1 Java sources for
+  Starsector 0.98.5a-RC9, replacing the incomplete JAR in the upstream checkout.
+- Added StarsectorPrepatcher 0.19.1 to the mod requirements. This build uses
+  the upstream game plugin and RC9 deficit listener.
+- Integrated the V11 scheduler bridge, campaign epochs and post-restore market
+  reconciliation. Idle commodities skip their additional timer work.
+- Restored global one-, two-, and three-step updates and explicit market and Cargo
+  UI dispatch. Prices run one market per campaign batch. Internal trade matches
+  one faction per batch and publishes before economy listeners run.
+- Restored the upstream monthly immigration count and open-market stockpile limit.
+  Opening a restored colony now rebuilds local demand allocation. Permanent flat
+  modifiers can sleep after their source map has been read.
+- Local Resources tooltips use stockpile snapshots. Domain and Economy tabs build
+  panels on selection, including Production Lines. Wonder completion now notifies
+  the scheduler around the market change.

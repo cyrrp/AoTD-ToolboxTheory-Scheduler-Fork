@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.ui.starsystems.stuctures.widget;
 
+import data.kaysaar.aotd.tot.ui.SafeSpriteLoader;
 import ashlib.data.plugins.misc.AshMisc;
 import ashlib.data.plugins.ui.models.ButtonWithImageComponent;
 import ashlib.data.plugins.ui.models.ExtendedUIPanelPlugin;
@@ -74,25 +75,32 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
         if(contentPanel!=null){
             mainPanel.removeComponent(contentPanel);
         }
+        hasRenderableImage = false;
         if (token.isExpired()) return;
         contentPanel = Global.getSettings().createCustom(mainPanel.getPosition().getWidth(),mainPanel.getPosition().getHeight(),null);
         displayedStructure = getStructure();
         displayedStatus = displayedStructure == null ? "" : displayedStructure.getBuildOrUpgradeProgressText();
         displayedProgress = displayedStructure == null ? 0f : displayedStructure.getBuildOrUpgradeProgress();
         final StableStructureWidget widget = this;
-        ButtonWithImageComponent viewer = new ButtonWithImageComponent(contentPanel.getPosition().getWidth(),125,getStructure() != null ? getStructure().getImageName() : token.getCustomEntitySpec().getInteractionImage()){
-            @Override
-            public void performActionOnClick(boolean isRightClick) {
-                if (AoTDToolboxMisc.isStoryCriticalStructure(token)) return;
-                StableStructureWidgetButtons bt = new StableStructureWidgetButtons(widget);
-                if (!bt.hasOptions()) return;
-                this.setClickable(false);
-                AshMisc.placePopUpUIInTL(bt,this.getComponentPanel(),330,300,new Vector2f(-widget.contentPanel.getPosition().getWidth()-300,0f));
-            }
-        };
-        viewer.setEnableRightClick(false);
-        // A story-critical structure may still be displayed, but not operated on.
-        viewer.setClickable(!AoTDToolboxMisc.isStoryCriticalStructure(token));
+        String image = displayedStructure != null ? displayedStructure.getImageName()
+                : token.getCustomEntitySpec() == null ? null : token.getCustomEntitySpec().getInteractionImage();
+        ButtonWithImageComponent viewer = null;
+        if (SafeSpriteLoader.getSpriteOrNull(image, "Domain stable structure " + token.getId()) != null) {
+            viewer = new ButtonWithImageComponent(contentPanel.getPosition().getWidth(),125,image){
+                @Override
+                public void performActionOnClick(boolean isRightClick) {
+                    if (AoTDToolboxMisc.isStoryCriticalStructure(token)) return;
+                    StableStructureWidgetButtons bt = new StableStructureWidgetButtons(widget);
+                    if (!bt.hasOptions()) return;
+                    this.setClickable(false);
+                    AshMisc.placePopUpUIInTL(bt,this.getComponentPanel(),330,300,new Vector2f(-widget.contentPanel.getPosition().getWidth()-300,0f));
+                }
+            };
+            viewer.setEnableRightClick(false);
+            // A story-critical structure may still be displayed, but not operated on.
+            viewer.setClickable(!AoTDToolboxMisc.isStoryCriticalStructure(token));
+            hasRenderableImage = true;
+        }
 
         TooltipMakerAPI tooltip = contentPanel.createUIElement(contentPanel.getPosition().getWidth(),contentPanel.getPosition().getHeight(),false);
         Color c = Misc.getGrayColor();
@@ -104,12 +112,12 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
         }
         if(getStructure()!=null){
             AoTDStableStructureImpl impl = getStructure();
-            if(AshMisc.isStringValid(impl.getAICoreId())){
-                ImageViewer viewer1 = new ImageViewer(40,40,Global.getSettings().getCommoditySpec(impl.getAICoreId()).getIconName());
-                viewer.addComponent(viewer1,viewer.getComponentPanel().getPosition().getWidth()-40,2);
+            if(viewer != null && AshMisc.isStringValid(impl.getAICoreId())){
+                ImageViewer viewer1 = SafeSpriteLoader.createImageViewerOrNull(40, 40, Global.getSettings().getCommoditySpec(impl.getAICoreId()).getIconName(), impl.getAICoreId());
+                if (viewer1 != null) viewer.addComponent(viewer1,viewer.getComponentPanel().getPosition().getWidth()-40,2);
             }
             tooltip.addPara(impl.getName(),c,0f);
-            tooltip.addCustom(viewer.getComponentPanel(),2f);
+            if (viewer != null) tooltip.addCustom(viewer.getComponentPanel(),2f);
             if(getStructure().isBuilding()||getStructure().isUpgrading()||getStructure().isDisrupted()){
                 ProgressBarComponentV2 barComponentV2 = new ProgressBarComponentV2(contentPanel.getPosition().getWidth()+18f,12,getStructure().getBuildOrUpgradeProgressText(), Fonts.VICTOR_10,base,bg,getStructure().getBuildOrUpgradeProgress());
                 float y = tooltip.getHeightSoFar();
@@ -118,7 +126,7 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
 
 
             renderer.setBoxColor(c);
-            renderer.setPanel(viewer.getComponentPanel());
+            if (viewer != null) renderer.setPanel(viewer.getComponentPanel());
             contentPanel.addUIElement(tooltip).inTL(0,0);
             tooltip.addTooltipTo(new TooltipMakerAPI.TooltipCreator() {
                 @Override
@@ -145,9 +153,9 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
         else{
 
             tooltip.addPara(token.getName(),c,0f);
-            tooltip.addCustom(viewer.getComponentPanel(),2f);
+            if (viewer != null) tooltip.addCustom(viewer.getComponentPanel(),2f);
             renderer.setBoxColor(c);
-            renderer.setPanel(viewer.getComponentPanel());
+            if (viewer != null) renderer.setPanel(viewer.getComponentPanel());
             contentPanel.addUIElement(tooltip).inTL(0,0);
             mainPanel.addComponent(contentPanel).inTL(0,0);
         }
@@ -176,7 +184,9 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
 
     @Override
     public void render(float alphaMult) {
-        renderer.render(alphaMult);
+        if (hasRenderableImage) {
+            renderer.render(alphaMult);
+        }
     }
 
     @Override
@@ -198,4 +208,6 @@ public class StableStructureWidget implements ExtendedUIPanelPlugin {
     public void buttonPressed(Object buttonId) {
 
     }
+
+    boolean hasRenderableImage;
 }

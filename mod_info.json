@@ -1,31 +1,35 @@
 {
-	"id":"aotd_theory_of_toolbox",
-	"name": "zz AoTD - Theory of Toolbox",
-	"author":"Kaysaar",
-	"utility":"false",
-	"version":"2.0.1",
-	"description":"Ashes of The Domain - Theory of Toolbox: Its economy overhaul module, that is used by other AoTD modules.",
-    "gameVersion": "0.98",
-	"jars":["jars/AoTDToolboxTheory.jar"],
-	"dependencies": [  
-	{
-        "id": "lw_lazylib",
-       "name": "LazyLib",
-        "version": "3.0"
-    } ,
-	{
-        "id": "ashlib",
-       "name": "Ashlib",
-        "version": "2.3.1"
-    },
-    
-	{
-        "id": "bmo",
-       "name": "Building Menu Overhaul",
-        "version": "2.2.1"
-    }
-],
-	
-	"modPlugin":"data.kaysaar.aotd.tot.plugins.AoTDToolboxTheoryPlugin"
-
+    "id": "aotd_theory_of_toolbox",
+    "name": "zz AoTD - Theory of Toolbox - Scheduler Fork",
+    "author": "Kaysaar",
+    "utility": "false",
+    "version": "2.0.1-spp1",
+    "description": "The economy overhaul module used by other Ashes of the Domain modules, rebuilt for Starsector 0.98.5a-RC9.",
+    "gameVersion": "0.98.5a-RC9",
+    "jars": [
+        "jars/AoTDToolboxTheory.jar"
+    ],
+    "dependencies": [
+        {
+            "id": "lw_lazylib",
+            "name": "LazyLib",
+            "version": "3.0"
+        },
+        {
+            "id": "ashlib",
+            "name": "Ashlib",
+            "version": "2.3.1"
+        },
+        {
+            "id": "bmo",
+            "name": "Building Menu Overhaul",
+            "version": "2.2.1"
+        },
+        {
+            "id": "starsector_prepatcher",
+            "name": "StarsectorPrepatcher",
+            "version": "0.19.1"
+        }
+    ],
+    "modPlugin": "data.kaysaar.aotd.tot.plugins.AoTDToolboxTheoryPlugin"
 }

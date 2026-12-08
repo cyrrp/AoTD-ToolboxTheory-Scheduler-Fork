@@ -1,65 +1,85 @@
 package data.kaysaar.aotd.tot.ui.economy;
 
+import ashlib.data.plugins.ui.models.ExtendedUIPanelPlugin;
 import ashlib.data.plugins.coreui.CommandTabMemoryManager;
 import ashlib.data.plugins.coreui.CommandUIPlugin;
-import ashlib.data.plugins.ui.models.ExtendedUIPanelPlugin;
 import ashlib.data.plugins.ui.plugins.UILinesRenderer;
 import com.fs.graphics.util.Fader;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ui.*;
 import data.kaysaar.aotd.tot.plugins.ReflectionUtilis;
+import data.kaysaar.aotd.tot.ui.LazyUIPanel;
 import data.kaysaar.aotd.tot.ui.core.EconomyTabListener;
-import org.lwjgl.input.Keyboard;
-
 import java.awt.*;
 import java.util.HashMap;
 import java.util.Map;
+import org.lwjgl.input.Keyboard;
 
 public class EconomyUIPanel extends CommandUIPlugin {
     public CustomPanelAPI getMainPanel() {
         return mainPanel;
     }
-    EconomyCommodityData economyCommodityData;
-    EconomyTradeDealsData economyTradeDealsData;
-    EconomyFactionIncome factionIncome;
+
+    LazyUIPanel economyCommodityData;
+    LazyUIPanel economyTradeDealsData;
+    LazyUIPanel factionIncome;
+
     public EconomyUIPanel(float width, float height) {
         super(width, height);
     }
+
     public HashMap<ButtonAPI, CustomPanelAPI> getPanelMap() {
         return panelMap;
     }
+
     @Override
     public void init(String panelToShowcase, Object data) {
-        this.panelForPlugins = mainPanel.createCustomPanel(mainPanel.getPosition().getWidth(), mainPanel.getPosition().getHeight() - 45, null);
+        this.panelForPlugins =
+                mainPanel.createCustomPanel(
+                        mainPanel.getPosition().getWidth(),
+                        mainPanel.getPosition().getHeight() - 45,
+                        null);
         createButtonsAndMainPanels();
-        if(panelToShowcase==null){
+        if (panelToShowcase == null || panelToShowcase.isBlank()) {
             panelToShowcase = "commodity data";
         }
+        currentlyChosen = null;
         for (Map.Entry<ButtonAPI, CustomPanelAPI> buttons : panelMap.entrySet()) {
             if (buttons.getKey().getText().toLowerCase().contains(panelToShowcase)) {
                 currentlyChosen = buttons.getKey();
                 break;
             }
         }
+        if (currentlyChosen == null) {
+            for (ButtonAPI button : panelMap.keySet()) {
+                if (button.getText().equalsIgnoreCase("Commodity Data")) {
+                    currentlyChosen = button;
+                    break;
+                }
+            }
+        }
         for (CustomPanelAPI value : panelMap.values()) {
-            panelForPlugins.addComponent(value).inTL(0,0);
+            panelForPlugins.addComponent(value).inTL(0, 0);
         }
         if (currentlyChosen != null) {
             for (Map.Entry<ButtonAPI, CustomPanelAPI> entry : panelMap.entrySet()) {
-                Fader fader = (Fader) ReflectionUtilis.invokeMethodWithAutoProjection("getFader",entry.getValue());
-                if(entry.getKey().equals(currentlyChosen)) {
+                Fader fader =
+                        (Fader)
+                                ReflectionUtilis.invokeMethodWithAutoProjection(
+                                        "getFader", entry.getValue());
+                if (entry.getKey().equals(currentlyChosen)) {
                     fader.forceIn();
-                }
-                else{
+                } else {
                     fader.forceOut();
                 }
             }
         }
         this.mainPanel.addComponent(panelForPlugins).inTL(0, 35);
-        economyCommodityData.logCommodityDataIfSelected(panelMap.get(currentlyChosen));
     }
+
     @Override
     public void advance(float amount) {
+        createPanelContentIfNeeded(currentlyChosen);
 
         for (Map.Entry<ButtonAPI, CustomPanelAPI> entry : panelMap.entrySet()) {
             entry.getKey().unhighlight();
@@ -67,9 +87,10 @@ public class EconomyUIPanel extends CommandUIPlugin {
                 entry.getKey().setChecked(false);
                 if (!entry.getKey().equals(currentlyChosen)) {
                     resetCurrentPlugin(entry.getKey());
-                    CommandTabMemoryManager.getInstance().getTabStates().put(getTabStateId(),entry.getKey().getText().toLowerCase());
+                    CommandTabMemoryManager.getInstance()
+                            .getTabStates()
+                            .put(getTabStateId(), entry.getKey().getText().toLowerCase());
                 }
-
 
                 break;
             }
@@ -82,9 +103,20 @@ public class EconomyUIPanel extends CommandUIPlugin {
     @Override
     public void resetCurrentPlugin(ButtonAPI newButton) {
         super.resetCurrentPlugin(newButton);
-        economyCommodityData.logCommodityDataIfSelected(panelMap.get(newButton));
-        if(panelMap.get(newButton).getPlugin() instanceof ExtendedUIPanelPlugin plugin){
-            plugin.createUI();
+        CustomPanelAPI selectedPanel = panelMap.get(newButton);
+        if (selectedPanel != null && selectedPanel.getPlugin() instanceof LazyUIPanel lazyPanel) {
+            lazyPanel.createUI();
+            EconomyCommodityData.logSelection(lazyPanel);
+        }
+    }
+
+    private void createPanelContentIfNeeded(ButtonAPI button) {
+        CustomPanelAPI selectedPanel = panelMap.get(button);
+        if (selectedPanel != null && selectedPanel.getPlugin() instanceof LazyUIPanel lazyPanel) {
+            if (!lazyPanel.isInitialized()) {
+                lazyPanel.createUI();
+                EconomyCommodityData.logSelection(lazyPanel);
+            }
         }
     }
 
@@ -116,7 +148,10 @@ public class EconomyUIPanel extends CommandUIPlugin {
 
     private void insertCommDataPanel(ButtonAPI tiedButton) {
         if (economyCommodityData == null) {
-            economyCommodityData = new EconomyCommodityData(EconomyTabListener.WIDTH,EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            economyCommodityData =
+                    new LazyUIPanel(width, height, () -> new EconomyCommodityData(width, height));
         }
 
         panelMap.put(tiedButton, economyCommodityData.getMainPanel());
@@ -124,16 +159,23 @@ public class EconomyUIPanel extends CommandUIPlugin {
 
     private void insertTradeDataPanel(ButtonAPI tiedButton) {
         if (economyTradeDealsData == null) {
-            economyTradeDealsData = new EconomyTradeDealsData(EconomyTabListener.WIDTH, EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            economyTradeDealsData =
+                    new LazyUIPanel(width, height, () -> new EconomyTradeDealsData(width, height));
         }
 
         panelMap.put(tiedButton, economyTradeDealsData.getMainPanel());
     }
+
     private void insertFactionIncome(ButtonAPI tiedButton) {
         if (factionIncome == null) {
-            factionIncome = new EconomyFactionIncome(EconomyTabListener.WIDTH, EconomyTabListener.HEIGHT);
+            float width = EconomyTabListener.WIDTH;
+            float height = EconomyTabListener.HEIGHT;
+            factionIncome =
+                    new LazyUIPanel(width, height, () -> new EconomyFactionIncome(width, height));
         }
 
-        panelMap.put(tiedButton,factionIncome.getMainPanel());
+        panelMap.put(tiedButton, factionIncome.getMainPanel());
     }
 }

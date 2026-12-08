@@ -1,5 +1,7 @@
 package data.kaysaar.aotd.tot.stablestructures;
 
+import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDSupplyDemandData;
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.StarSystemAPI;
 import com.fs.starfarer.api.campaign.econ.Industry;
@@ -12,11 +14,14 @@ import data.kaysaar.aotd.tot.scripts.economy.AoTDUpdateMarketAgainTask;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Locale;
 
 public class AoTDStableStructureEconomyTask extends MultiFrameTask {
     private List<StarSystemAPI> systems;
     private List<MarketAPI> markets;
+    private Set<StarSystemAPI> affectedSystems = new HashSet<>();
     private int phase = 0;
     private int index = 0;
 
@@ -42,12 +47,20 @@ public class AoTDStableStructureEconomyTask extends MultiFrameTask {
     @Override
     public void doNextBatch() {
         if (isDone()) return;
+        // A task saved by the previous version has no record of its affected systems.
+        if (affectedSystems == null) {
+            affectedSystems = new HashSet<>();
+            for (StarSystemAPI system : systems) {
+                if (!AoTDStableStructureAdvanceScript.getStructures(system).isEmpty()) affectedSystems.add(system);
+            }
+        }
         int currentPhase = phase;
         long startedPhase = profile ? System.nanoTime() : 0L;
         try {
             if (phase < 2) {
                 if (index < systems.size()) {
                     ArrayList<AoTDStableStructureImpl> values = AoTDStableStructureAdvanceScript.getStructures(systems.get(index));
+                    if (!values.isEmpty()) affectedSystems.add(systems.get(index));
                     values.sort(Comparator.comparingInt(AoTDStableStructureImpl::getEffectOrder));
                     for (AoTDStableStructureImpl impl : values) {
                         if (phase == 0) {
@@ -62,12 +75,14 @@ public class AoTDStableStructureEconomyTask extends MultiFrameTask {
                     return;
                 }
                 phase++;
+                if (phase == 2) markets.removeIf(market -> !affectedSystems.contains(market.getStarSystem()));
                 index = 0;
                 return;
             }
             if (phase == 2) {
                 if (index < markets.size()) {
                     MarketAPI market = markets.get(index++);
+                    if (!affectedSystems.contains(market.getStarSystem())) return;
                     AoTDIndustryData data = AoTDIndustryData.getInstance(market);
                     for (Industry industry : market.getIndustries()) {
                         if (profile) industries++;
@@ -77,6 +92,14 @@ public class AoTDStableStructureEconomyTask extends MultiFrameTask {
                         } else {
                             AoTDUpdateMarketAgainTask.restoreIndustry(industry);
                         }
+                    }
+                    // Structure effects may change live recipe amounts during the industry callbacks.
+                    MarketRegistry.markDirty(market, MarketRegistry.DIRTY_VALUE_STATE | MarketRegistry.PRICE_WORK_MASK
+                            | MarketRegistry.DIRTY_TRADE);
+                    long generation = MarketRegistry.getMarketDirtyGeneration(market);
+                    if (AoTDSupplyDemandData.tryUpdateSupplyDemandDataAcrossMarket(market)
+                            == AoTDSupplyDemandData.RefreshStatus.READY) {
+                        data.recordSupplyPublication(generation);
                     }
                     return;
                 }

@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.scripts.economy;
 
+import data.kaysaar.aotd.tot.compat.PrepatcherContract;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.CommoditySpecAPI;
@@ -11,10 +12,12 @@ import com.fs.starfarer.campaign.econ.reach.MainWorkTask;
 import data.kaysaar.aotd.tot.plugins.ReflectionUtilis;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDCommodityOnMarket;
 import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDMarketDemandData;
-import data.kaysaar.aotd.tot.scripts.trade.models.AoTDFactionTradeData;
 import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
 import org.apache.log4j.Logger;
 
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
+import data.kaysaar.aotd.tot.compat.SchedulerBridge;
+import data.kaysaar.aotd.tot.misc.AoTDPreviewMarket;
 import java.util.*;
 
 public class AoTDEconomy extends Economy {
@@ -44,7 +47,20 @@ public class AoTDEconomy extends Economy {
 
     }
 
+    public void rebuildMarketRegistry() {
+        Map<String, MarketAPI> liveMarkets = new LinkedHashMap<>();
+        for (MarketAPI market : getMarkets()) {
+            if (market != null && !AoTDPreviewMarket.isPreview(market)) liveMarkets.put(market.getId(), market);
+        }
+        MarketRegistry.replaceAllMarkets(liveMarkets);
+    }
+
     public MarketAPI getMarketThreadSave(String id) {
+        if (id == null) return null;
+        if (AoTDRuntimeEpoch.isCurrentEconomy(this)) {
+            MarketAPI registered = (MarketAPI) MarketRegistry.lookupMarket(id);
+            if (registered != null) return registered;
+        }
         for (MarketAPI market : getMarkets()) {
             if (market.getId().equals(id)) {
                 return market;
@@ -74,71 +90,70 @@ public class AoTDEconomy extends Economy {
         }
     }
 
-
     @Override
     public void nextStep(MainWorkTask.EconWorkParams econWorkParams) {
-        long startTime = System.nanoTime();
-
-
-        MainWorkTask.EconWorkParams params = new MainWorkTask.EconWorkParams();
-        params.withIncomeAndUpkeep = false;
-        params.withStockpileUpdate = true;
-        params.withImmigration = true;
-
-        if (econWorkParams != null) {
-            params = econWorkParams;
-        }
-
-        this.getEconomy().nextStep(params);
-        double elapsedMs = (System.nanoTime() - startTime) / 1_000_000.0;
-
-        log.info(String.format(
-                "AoTDEconomy.nextStep() took %.3f ms",
-                elapsedMs
-        ));
+        runGlobalEconomyStep(econWorkParams, "global-next-step");
     }
 
     @Override
     public void doubleStep() {
-        super.nextStep();
+        runGlobalEconomyStep(null, "global-double-step-1");
+        runGlobalEconomyStep(null, "global-double-step-2");
     }
 
 
     @Override
     public void removeMarket(MarketAPI marketAPI) {
-        super.removeMarket(marketAPI);
-        for (AoTDFactionTradeData value : AoTDTradeManager.getInstance().getAllFactionTradeData().values()) {
-            value.removeMarket(marketAPI);
-        }
-    }
-
-    @Override
-    public void addMarket(MarketAPI marketAPI, boolean addJunk) {
-        super.addMarket(marketAPI, addJunk);
-        Market market = (Market) marketAPI;
-        market.clearCommodities();
-        initCommodities(market);
-        if (!market.hasCondition("aotd_toolbox_food_corrector")) {
-            market.addCondition("aotd_toolbox_food_corrector");
-            market.getCondition("aotd_toolbox_food_corrector").getPlugin().apply(null);
-        }
-
-    }
-
-    public void runMarketAdjustmentAfterEconomyCreation() {
-        for (MarketAPI market : getMarkets()) {
-            market.clearCommodities();
-            initCommodities((Market) market);
-            if (!market.hasCondition("aotd_toolbox_food_corrector")) {
-                market.addCondition("aotd_toolbox_food_corrector");
+        boolean live = AoTDRuntimeEpoch.isCurrentEconomy(this) && !AoTDPreviewMarket.isPreview(marketAPI);
+        long token = live ? SchedulerBridge.beforeMarketMutation(marketAPI, SchedulerBridge.MUTATION_MARKET_MEMBERSHIP) : 0L;
+        try {
+            if (live) uiRefreshCoordinator().invalidate("remove-market");
+            super.removeMarket(marketAPI);
+            if (live) AoTDTradeManager.getInstance().removeMarket(marketAPI);
+        } finally {
+            if (live) {
+                try {
+                    SchedulerBridge.afterMarketMutation(token, marketAPI, SchedulerBridge.DIRTY_STRUCTURE | SchedulerBridge.DIRTY_DERIVED_ECONOMY, 0L);
+                } finally {
+                    if (!getMarkets().contains(marketAPI)) MarketRegistry.unregisterMarket(marketAPI.getId(), marketAPI);
+                }
             }
         }
     }
 
     @Override
-    public void tripleStep() {
-        super.nextStep();
+    public void addMarket(MarketAPI marketAPI, boolean addJunk) {
+        boolean live = AoTDRuntimeEpoch.isCurrentEconomy(this) && !AoTDPreviewMarket.isPreview(marketAPI);
+        long token = live ? SchedulerBridge.beforeMarketMutation(marketAPI, SchedulerBridge.MUTATION_MARKET_MEMBERSHIP) : 0L;
+        try {
+            if (live) uiRefreshCoordinator().invalidate("add-market");
+            super.addMarket(marketAPI, addJunk);
+            Market market = (Market) marketAPI;
+            market.clearCommodities();
+            initCommodities(market);
+            if (!market.hasCondition("aotd_toolbox_food_corrector")) {
+                market.addCondition("aotd_toolbox_food_corrector");
+                market.getCondition("aotd_toolbox_food_corrector").getPlugin().apply(null);
+            }
+        } finally {
+            if (live) {
+                try {
+                    if (getMarkets().contains(marketAPI)) MarketRegistry.registerMarket(marketAPI.getId(), marketAPI);
+                } finally {
+                    SchedulerBridge.afterMarketMutation(token, marketAPI, SchedulerBridge.DIRTY_STRUCTURE | SchedulerBridge.DIRTY_DERIVED_ECONOMY, 0L);
+                }
+            }
+        }
+    }
+    public void runMarketAdjustmentAfterEconomyCreation() {
+        for (MarketAPI market : getMarkets()) adjustMarketAfterEconomyCreation(market);
+    }
 
+    @Override
+    public void tripleStep() {
+        runGlobalEconomyStep(null, "global-triple-step-1");
+        runGlobalEconomyStep(null, "global-triple-step-2");
+        runGlobalEconomyStep(null, "global-triple-step-3");
     }
 
     public static void pruneCommodities() {
@@ -148,9 +163,36 @@ public class AoTDEconomy extends Economy {
     }
 
     public static void pruneCommoditiesThatMightAppear(Market market) {
+        reconcileCommodityStructure(market, true);
+    }
+
+    /**
+     * Repairs commodity/demand lookup structure without reading any industry supply/demand state.
+     *
+     * <p>This is the only variant allowed from save-restore coordination. It deliberately leaves
+     * newly created supply/demand holders unprepared for the scheduler's next atomic market pass.
+     *
+     * @return true only when the canonical commodity list changed identity, type, size, or order
+     */
+    public static boolean reconcileCommodityStructureWithoutRefresh(Market market) {
+        return reconcileCommodityStructure(market, false);
+    }
+
+    private static boolean reconcileCommodityStructure(Market market, boolean refreshNewData) {
+        if (market == null) return false;
         List<CommodityOnMarket> commodities = getCommodities(market);
+        List<CommoditySpecAPI> specs = Global.getSettings().getAllCommoditySpecs();
+
+        Object currentDemandData =
+                ReflectionUtilis.getPrivateVariableFromSuperClass("demandData", market);
+        boolean canonicalStructure = hasCanonicalCommodityStructure(commodities, specs);
+        if (!refreshNewData && currentDemandData instanceof AoTDMarketDemandData && canonicalStructure) {
+            rebuildCommodityLookupMaps(market, commodities);
+            return false;
+        }
 
         ensureAoTDDemandData(market);
+        boolean commodityStructureChanged = !canonicalStructure;
 
         /*
          * Preserve already-converted AoTD commodities where possible.
@@ -161,26 +203,50 @@ public class AoTDEconomy extends Economy {
         for (CommodityOnMarket commodity : new ArrayList<>(commodities)) {
             if (commodity instanceof AoTDCommodityOnMarket aotdCommodity) {
                 byId.put(aotdCommodity.getId(), aotdCommodity);
+            } else {
+                commodityStructureChanged = true;
             }
         }
 
-        for (CommoditySpecAPI spec : Global.getSettings().getAllCommoditySpecs()) {
+        for (CommoditySpecAPI spec : specs) {
             AoTDCommodityOnMarket commodity = byId.get(spec.getId());
 
             if (commodity == null) {
-                commodity = new AoTDCommodityOnMarket(market, spec.getId());
+                commodity =
+                        refreshNewData
+                                ? new AoTDCommodityOnMarket(market, spec.getId())
+                                : AoTDCommodityOnMarket.createUnprepared(market, spec.getId());
                 byId.put(spec.getId(), commodity);
+                commodityStructureChanged = true;
+            } else if (!refreshNewData) {
+                commodity.getSupplyDemandDataWithoutRefresh();
             }
         }
 
         commodities.clear();
 
-        for (CommoditySpecAPI spec : Global.getSettings().getAllCommoditySpecs()) {
+        for (CommoditySpecAPI spec : specs) {
             commodities.add(byId.get(spec.getId()));
         }
 
         rebuildCommodityLookupMaps(market, commodities);
         market.getAllCommodities();
+        return commodityStructureChanged;
+    }
+
+    private static boolean hasCanonicalCommodityStructure(
+            List<CommodityOnMarket> commodities, List<CommoditySpecAPI> specs) {
+        if (commodities.size() != specs.size()) return false;
+        for (int i = 0; i < specs.size(); i++) {
+            CommodityOnMarket commodity = commodities.get(i);
+            CommoditySpecAPI spec = specs.get(i);
+            if (!(commodity instanceof AoTDCommodityOnMarket)
+                    || spec == null
+                    || !Objects.equals(commodity.getId(), spec.getId())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static void initCommodities(Market market) {
@@ -264,5 +330,307 @@ public class AoTDEconomy extends Economy {
         }
 
         return commodities;
+    }
+
+    private static final int SUPPORTED_UI_MUTATION_REASON_MASK =
+            (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11)
+                    | (1 << 12) | (1 << 13);
+
+    private static final int SUPPORTED_UI_REFRESH_SCOPE_MASK =
+            SchedulerBridge.REFRESH_LOCAL_STATS
+                    | SchedulerBridge.REFRESH_LOCAL_COMMODITIES
+                    | SchedulerBridge.REFRESH_LOCAL_PRICE_STOCKPILE
+                    | SchedulerBridge.REFRESH_IMMIGRATION
+                    | SchedulerBridge.REFRESH_ACCESSIBILITY
+                    | SchedulerBridge.REFRESH_INDUSTRY_STATE
+                    | SchedulerBridge.REFRESH_LISTENER_BOUNDARY
+                    | SchedulerBridge.REFRESH_AFFECTED_GLOBAL_COMMODITIES
+                    | SchedulerBridge.REFRESH_GLOBAL_TOPOLOGY;
+
+    private static final int ACTIONABLE_UI_REFRESH_SCOPE_MASK =
+            SchedulerBridge.REFRESH_LOCAL_STATS
+                    | SchedulerBridge.REFRESH_LOCAL_COMMODITIES
+                    | SchedulerBridge.REFRESH_LOCAL_PRICE_STOCKPILE
+                    | SchedulerBridge.REFRESH_IMMIGRATION
+                    | SchedulerBridge.REFRESH_ACCESSIBILITY
+                    | SchedulerBridge.REFRESH_INDUSTRY_STATE
+                    | SchedulerBridge.REFRESH_AFFECTED_GLOBAL_COMMODITIES;
+
+    private transient AoTDUIEconomyRefreshCoordinator uiRefreshCoordinator;
+
+
+    private void runGlobalEconomyStep(MainWorkTask.EconWorkParams econWorkParams, String reason) {
+        uiRefreshCoordinator().invalidate(reason);
+        super.nextStep(econWorkParams);
+    }
+
+
+    private MainWorkTask.EconWorkParams normalizeWorkParams(MainWorkTask.EconWorkParams params) {
+        if (params != null) return params;
+        MainWorkTask.EconWorkParams normalized = new MainWorkTask.EconWorkParams();
+        normalized.withIncomeAndUpkeep = false;
+        normalized.withStockpileUpdate = true;
+        normalized.withImmigration = true;
+        return normalized;
+    }
+
+
+    private AoTDUIEconomyRefreshCoordinator uiRefreshCoordinator() {
+        if (uiRefreshCoordinator == null) {
+            uiRefreshCoordinator = new AoTDUIEconomyRefreshCoordinator();
+        }
+        return uiRefreshCoordinator;
+    }
+
+
+    private boolean isConditionOnlyOpeningMarket(MarketAPI market) {
+        if (market == null || !market.isPlanetConditionMarketOnly()) return false;
+        String id = market.getId();
+        return id == null || MarketRegistry.lookupMarket(id) != market;
+    }
+
+
+    private boolean isLiveMarket(MarketAPI market) {
+        if (market == null || market.getId() == null) return false;
+        return MarketRegistry.lookupMarket(market.getId()) == market;
+    }
+
+
+    private boolean runUiMarketRefresh(
+            MarketAPI market,
+            MainWorkTask.EconWorkParams params,
+            String reason,
+            boolean allowCoalescing,
+            String completionDiagnostic,
+            long completionDetail) {
+        AoTDUIEconomyRefreshCoordinator coordinator = prepareUiRefreshCoordinator();
+        if (allowCoalescing && coordinator.isCurrent(market)) {
+            return recordUiRefreshSkipNoThrow(coordinator);
+        }
+
+        ((Market) market).updatePrevStability();
+        getReachEconomy().nextStepForUiMarket(params, market, reason);
+        return recordUiRefreshCompletedNoThrow(
+                coordinator, market, completionDiagnostic, completionDetail);
+    }
+
+
+    private AoTDUIEconomyRefreshCoordinator prepareUiRefreshCoordinator() {
+        // Force optional baseline class initialization before semantic work. If
+        // class initialization itself fails, the dispatcher still owns no commit
+        // and Prepatcher may safely execute its preserved global fallback.
+        AoTDEconomySemanticBaseline.isEnabled();
+        return uiRefreshCoordinator();
+    }
+
+
+    private static boolean recordUiRefreshCompletedNoThrow(
+            AoTDUIEconomyRefreshCoordinator coordinator,
+            MarketAPI market,
+            String diagnostic,
+            long detail) {
+        try {
+            coordinator.recordCompleted(market);
+            if (diagnostic == null) {
+                AoTDEconomySemanticBaseline.operation("ui-economy.refresh-completed", market);
+            } else {
+                AoTDEconomySemanticBaseline.operation(diagnostic, detail);
+            }
+        } catch (Throwable ignored) {
+            // The semantic local refresh has already committed.
+        }
+        return true;
+    }
+
+
+    private static boolean recordUiRefreshSkipNoThrow(AoTDUIEconomyRefreshCoordinator coordinator) {
+        try {
+            coordinator.recordSkip();
+            AoTDEconomySemanticBaseline.operation("ui-economy.refresh-coalesced", 1L);
+        } catch (Throwable ignored) {
+            // Coalescing was already proven before this diagnostic counter.
+        }
+        return true;
+    }
+
+
+    private static boolean recordConditionOnlySkipNoThrow(
+            AoTDUIEconomyRefreshCoordinator coordinator) {
+        try {
+            coordinator.recordConditionOnlySkip();
+            AoTDEconomySemanticBaseline.operation(
+                    "ui-economy.condition-only-global-step-skipped", 1L);
+        } catch (Throwable ignored) {
+            // The condition-only action was already accepted.
+        }
+        return true;
+    }
+
+
+    private static boolean recordSyntheticCargoSkipNoThrow(
+            AoTDUIEconomyRefreshCoordinator coordinator) {
+        try {
+            coordinator.recordSyntheticCargoSkip();
+            AoTDEconomySemanticBaseline.operation(
+                    "ui-economy.synthetic-cargo-global-step-skipped", 1L);
+        } catch (Throwable ignored) {
+            // The synthetic-Cargo action was already accepted.
+        }
+        return true;
+    }
+
+
+    public String getUiRefreshStatusSummary() {
+        return uiRefreshCoordinator().statusSummary();
+    }
+
+
+    private static void adjustMarketAfterEconomyCreation(MarketAPI market) {
+        int reason = SchedulerBridge.MUTATION_COMMODITY_STRUCTURE;
+        int dirty =
+                SchedulerBridge.DIRTY_STRUCTURE
+                        | SchedulerBridge.DIRTY_DERIVED_ECONOMY
+                        | MarketRegistry.DIRTY_VALUE_STATE
+                        | MarketRegistry.DIRTY_PRICE
+                        | MarketRegistry.DIRTY_STOCKPILE;
+        if (!market.hasCondition("aotd_toolbox_food_corrector")) {
+            reason |= SchedulerBridge.MUTATION_CONDITION_STRUCTURE;
+            dirty |= SchedulerBridge.DIRTY_CONDITIONS;
+        }
+        long token = SchedulerBridge.beforeMarketMutation(market, reason);
+        try {
+            market.clearCommodities();
+            initCommodities((Market) market);
+            if (!market.hasCondition("aotd_toolbox_food_corrector")) {
+                market.addCondition("aotd_toolbox_food_corrector");
+            }
+        } finally {
+            SchedulerBridge.afterMarketMutation(token, market, dirty, 0L);
+        }
+    }
+
+
+    /**
+     * Executes only an exact UI action already classified by Prepatcher. The normal Economy step
+     * methods above deliberately never infer UI intent.
+     */
+    public final boolean dispatchPrepatcherUiEconomyStep(
+            int action, MarketAPI market, long detail, String[] affectedCommodityIds) {
+        if (!SchedulerBridge.hasCapability(PrepatcherContract.CAPABILITY_UI_ECONOMY_DISPATCH)) {
+            return false;
+        }
+        if (action == PrepatcherContract.UI_ECONOMY_ACTION_MARKET_OPEN) {
+            if (detail != 0L || !hasNoCommodityIds(affectedCommodityIds)) return false;
+            if (market != null && market.isPlanetConditionMarketOnly()) {
+                if (!isConditionOnlyOpeningMarket(market)) return false;
+                return recordConditionOnlySkipNoThrow(uiRefreshCoordinator());
+            }
+            if (!isLiveMarket(market)) return false;
+            return runUiMarketRefresh(
+                    market, normalizeWorkParams(null), "open-market", true, null, 0L);
+        }
+        if (action == PrepatcherContract.UI_ECONOMY_ACTION_CARGO) {
+            if (!hasNoCommodityIds(affectedCommodityIds)) return false;
+            if (detail == PrepatcherContract.UI_ECONOMY_CARGO_SYNTHETIC) {
+                if (market != null) return false;
+                return recordSyntheticCargoSkipNoThrow(uiRefreshCoordinator());
+            }
+            if (detail != PrepatcherContract.UI_ECONOMY_CARGO_LIVE_MARKET
+                    || !isLiveMarket(market)) {
+                return false;
+            }
+            return runUiMarketRefresh(market, normalizeWorkParams(null), "cargo", true, null, 0L);
+        }
+        if (action != PrepatcherContract.UI_ECONOMY_ACTION_MARKET_MUTATION) {
+            return false;
+        }
+
+        int reason = SchedulerBridge.mutationReason(detail);
+        int scope = SchedulerBridge.mutationScope(detail);
+        if (!SchedulerBridge.hasCapability(PrepatcherContract.CAPABILITY_UI_MARKET_MUTATION_REFRESH)
+                || !isLiveMarket(market)
+                || reason == 0
+                || (reason & ~SUPPORTED_UI_MUTATION_REASON_MASK) != 0
+                || scope == 0
+                || (scope & ~SUPPORTED_UI_REFRESH_SCOPE_MASK) != 0
+                || (scope & ACTIONABLE_UI_REFRESH_SCOPE_MASK) == 0
+                || (scope & SchedulerBridge.REFRESH_GLOBAL_TOPOLOGY) != 0) {
+            return false;
+        }
+
+        boolean targeted = (scope & SchedulerBridge.REFRESH_AFFECTED_GLOBAL_COMMODITIES) != 0;
+        String[] affected =
+                affectedCommodityIds == null ? new String[0] : affectedCommodityIds.clone();
+        if (targeted ? !areSortedUniqueCommodityIds(affected) : affected.length != 0) {
+            return false;
+        }
+
+        AoTDUIEconomyRefreshCoordinator coordinator = prepareUiRefreshCoordinator();
+        MarketRegistry.markDirty(
+                market, dirtyMaskForUiMutationScope(scope));
+
+        if (targeted) {
+            ((Market) market).updatePrevStability();
+            getReachEconomy()
+                    .nextStepForUiMarketMutation(
+                            normalizeWorkParams(null),
+                            market,
+                            affected,
+                            scope,
+                            "mutation-reason-0x" + Integer.toHexString(reason));
+            return recordUiRefreshCompletedNoThrow(
+                    coordinator,
+                    market,
+                    "ui-economy.mutation-targeted-commodities",
+                    ((long) reason << 32) | (scope & 0xffffffffL));
+        }
+
+        return runUiMarketRefresh(
+                market,
+                normalizeWorkParams(null),
+                "mutation-reason-0x" + Integer.toHexString(reason),
+                false,
+                "ui-economy.mutation-reason-localized",
+                ((long) reason << 32) | (scope & 0xffffffffL));
+    }
+
+
+    private static boolean hasNoCommodityIds(String[] commodityIds) {
+        return commodityIds == null || commodityIds.length == 0;
+    }
+
+
+    private static boolean areSortedUniqueCommodityIds(String[] commodityIds) {
+        if (commodityIds == null || commodityIds.length == 0) return false;
+        String previous = null;
+        for (String id : commodityIds) {
+            if (id == null || id.isBlank() || (previous != null && previous.compareTo(id) >= 0)) {
+                return false;
+            }
+            previous = id;
+        }
+        return true;
+    }
+
+
+    private static int dirtyMaskForUiMutationScope(int scope) {
+        int dirty = 0;
+        if ((scope
+                        & (SchedulerBridge.REFRESH_LOCAL_STATS
+                                | SchedulerBridge.REFRESH_IMMIGRATION
+                                | SchedulerBridge.REFRESH_LOCAL_COMMODITIES))
+                != 0) {
+            dirty |= MarketRegistry.DIRTY_VALUE_STATE | SchedulerBridge.DIRTY_DERIVED_ECONOMY;
+        }
+        if ((scope & SchedulerBridge.REFRESH_LOCAL_PRICE_STOCKPILE) != 0) {
+            dirty |= MarketRegistry.DIRTY_PRICE | MarketRegistry.DIRTY_STOCKPILE;
+        }
+        if ((scope & SchedulerBridge.REFRESH_ACCESSIBILITY) != 0) {
+            dirty |= MarketRegistry.DIRTY_ACCESSIBILITY;
+        }
+        if ((scope & SchedulerBridge.REFRESH_INDUSTRY_STATE) != 0) {
+            dirty |= SchedulerBridge.DIRTY_INDUSTRIES;
+        }
+        return dirty == 0 ? MarketRegistry.DIRTY_VALUE_STATE : dirty;
     }
 }

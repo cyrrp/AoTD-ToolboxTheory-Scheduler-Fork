@@ -215,8 +215,7 @@ public class AoTDIndustryRecipePlugin {
         if (!supportsDirectRecipes(industry)) return;
         AoTDIndustryRecipePlugin recipe = AoTDIndustryRecipeManager.getInstance().getActiveRecipe(industry);
         if (recipe != null) {
-            recipe.unapply(industry);
-            recipe.unapplyMarketEffects(industry.getMarket(), industry.getId());
+            recipe.unapplyIndustryEffects(industry);
         }
     }
 
@@ -249,5 +248,9 @@ public class AoTDIndustryRecipePlugin {
             else industry.getSupply(output).getQuantity().modifyMult(modId, mult, "Input shortages");
         }
     }
-}
 
+    public void unapplyIndustryEffects(BaseIndustry industry) {
+        unapply(industry);
+        unapplyMarketEffects(industry.getMarket(), industry.getId());
+    }
+}

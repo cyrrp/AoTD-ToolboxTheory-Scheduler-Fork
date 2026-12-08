@@ -1,27 +1,32 @@
 package data.kaysaar.aotd.tot.scripts.economy;
 
-import com.fs.starfarer.api.Global;
-import com.fs.starfarer.api.campaign.econ.Industry;
-import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.campaign.econ.MutableCommodityQuantity;
 import com.fs.starfarer.api.combat.MutableStat;
 import com.fs.starfarer.api.impl.campaign.econ.impl.BaseIndustry;
-import com.fs.starfarer.campaign.econ.Economy;
-import com.fs.starfarer.campaign.econ.reach.UpdateMarketsAgainTask;
-import data.kaysaar.aotd.tot.conditions.AoTDToolboxFoodProd;
 import data.kaysaar.aotd.tot.conditions.AoTDRecipeCondition;
+import data.kaysaar.aotd.tot.conditions.AoTDToolboxFoodProd;
 import data.kaysaar.aotd.tot.industries.AoTDBaseIndustry;
 import data.kaysaar.aotd.tot.recipes.AoTDIndustryRecipeManager;
 import data.kaysaar.aotd.tot.recipes.AoTDIndustryRecipePlugin;
-import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDSupplyDemandData;
-import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
-
-import java.util.ArrayList;
-import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Locale;
+import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.campaign.econ.Industry;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
+import com.fs.starfarer.campaign.econ.Economy;
+import com.fs.starfarer.campaign.econ.reach.UpdateMarketsAgainTask;
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
+import data.kaysaar.aotd.tot.scripts.commoditydata.AoTDSupplyDemandData;
+import java.util.ArrayList;
+import java.util.List;
 
+/**
+ * Finalizes one market's authoritative AoTD state after the price phase.
+ *
+ * <p>The optimized path removes the unconditional second reconciliation pass. Industry
+ * apply/unapply is now executed only for pending/active transitions; a full local supply/demand
+ * refresh is performed only when such a transition changed the materialized industry state.
+ */
 public class AoTDUpdateMarketAgainTask extends UpdateMarketsAgainTask {
 
     public static final String INITIAL_STAGE_DESC = "AoTD economy initial stage";
@@ -33,102 +38,133 @@ public class AoTDUpdateMarketAgainTask extends UpdateMarketsAgainTask {
     private int marketIndex = 0;
     private boolean done = false;
 
-    private transient boolean profile;
-    private transient boolean profileLogged;
-    private transient long profileStarted;
-    private transient long activeNanos;
-    private transient long conditionNanos;
-    private transient long tradeDataNanos;
-    private transient long industryNanos;
-    private transient int marketsProcessed;
-    private transient int industriesProcessed;
-    private transient int pendingIndustries;
-
     public AoTDUpdateMarketAgainTask(Economy economy) {
         super(economy);
         this.markets = new ArrayList<>(economy.getMarkets());
         this.singleMarket = null;
-        initProfile();
     }
 
     public AoTDUpdateMarketAgainTask(Economy economy, MarketAPI singleMarket) {
         super(economy);
         this.markets = null;
         this.singleMarket = singleMarket;
-        initProfile();
-    }
-
-    private void initProfile() {
-        profile = AoTDReachEconomy.PROFILE_NEXT_STEP;
-        if (profile) profileStarted = System.nanoTime();
     }
 
     @Override
     public void doNextBatch() {
         if (isDone()) return;
-        long batchStarted = profile ? System.nanoTime() : 0L;
-        try {
-            if (singleMarket != null) {
-                processMarket(singleMarket);
-                done = true;
-                return;
-            } else if (markets == null) {
-                markets = Global.getSector().getEconomy().getMarketsCopy();
-            }
 
-            if (marketIndex >= markets.size()) {
-                done = true;
-                return;
-            }
-
-            processMarket(markets.get(marketIndex));
-            marketIndex++;
-            if (marketIndex >= markets.size()) done = true;
-        } finally {
-            if (profile) activeNanos += System.nanoTime() - batchStarted;
-            if (profile && done && !profileLogged) {
-                profileLogged = true;
-                long total = System.nanoTime() - profileStarted;
-                Global.getLogger(AoTDUpdateMarketAgainTask.class).info(String.format(Locale.ROOT,
-                        "AoTD marketReapply mode=%s markets=%d industries=%d pending=%d " +
-                                "active=%.3fms elapsedWall=%.3fms conditions=%.3fms tradeData=%.3fms industries=%.3fms msPerMarket=%.3f",
-                        singleMarket == null ? "all" : "single", marketsProcessed, industriesProcessed, pendingIndustries,
-                        activeNanos / 1_000_000d, total / 1_000_000d, conditionNanos / 1_000_000d,
-                        tradeDataNanos / 1_000_000d, industryNanos / 1_000_000d,
-                        marketsProcessed == 0 ? 0d : activeNanos / 1_000_000d / marketsProcessed));
-            }
+        if (singleMarket != null) {
+            processMarket(singleMarket);
+            done = true;
+            return;
+        } else if (markets == null) {
+            markets = Global.getSector().getEconomy().getMarketsCopy();
         }
+
+        if (marketIndex >= markets.size()) {
+            done = true;
+            return;
+        }
+
+        processMarket(markets.get(marketIndex));
+        marketIndex++;
+        if (marketIndex >= markets.size()) done = true;
     }
 
-    private void processMarket(MarketAPI market) {
-        long started = profile ? System.nanoTime() : 0L;
-        market.reapplyConditions();
-        if (profile) {
-            conditionNanos += System.nanoTime() - started;
-            started = System.nanoTime();
+    private static void processMarket(MarketAPI market) {
+        if (market == null) return;
+        long generation = MarketRegistry.getMarketDirtyGeneration(market);
+        if (!MarketRegistry.needsMaterializedReconciliation(market)) {
+            AoTDEconomySemanticBaseline.operation("update-market-again.skipped-current-market", market);
+            return;
         }
 
-        AoTDTradeManager.getInstance().addMarket(market);
         final AoTDIndustryData data = AoTDIndustryData.getInstance(market);
-        data.checkForNewIndustries(market);
-        if (profile) {
-            tradeDataNanos += System.nanoTime() - started;
-            started = System.nanoTime();
+        boolean desiredStateChanged;
+        try (AoTDEconomySemanticBaseline.Scope ignored =
+                AoTDEconomySemanticBaseline.beginMarketMutation(
+                        "update-market-again.detect-industry-state", market, "authoritative-state-refresh")) {
+            AoTDEconomySemanticBaseline.operation("industry-data.check-new-industries", market);
+            desiredStateChanged = data.checkForNewIndustriesAndReport(market);
         }
 
-        for (Industry industry : market.getIndustries()) {
-            if (profile) industriesProcessed++;
-            if (data.isPending(industry.getId())) {
-                applyPendingIndustrySuppression(industry);
-                if (profile) pendingIndustries++;
-            } else {
-                restoreIndustry(industry);
+        List<Industry> industries = new ArrayList<>(market.getIndustries());
+        boolean conditionsReapplied = false;
+        for (Industry industry : industries) {
+            if (data.needsReconciliation(industry.getId())) {
+                try (AoTDEconomySemanticBaseline.Scope ignored =
+                        AoTDEconomySemanticBaseline.beginMarketMutation(
+                                "update-market-again.reapply-conditions",
+                                market,
+                                "transition-only")) {
+                    AoTDEconomySemanticBaseline.operation(
+                            "market.reapplyConditions.transition-only", market);
+                    market.reapplyConditions();
+                }
+                conditionsReapplied = true;
+
+                // Conditions supplied by other mods may add or remove industries.
+                // Refresh both the desired-state map and the traversal snapshot
+                // after the callback so its live ArrayList is never iterated while
+                // it is being structurally modified.
+                desiredStateChanged |= data.checkForNewIndustriesAndReport(market);
+                industries = new ArrayList<>(market.getIndustries());
+                break;
             }
         }
-        if (profile) {
-            industryNanos += System.nanoTime() - started;
-            marketsProcessed++;
+
+        ArrayList<String> reconciledIndustryIds = new ArrayList<>();
+        for (Industry industry : industries) {
+            String industryId = industry.getId();
+            if (!data.needsReconciliation(industryId)) continue;
+
+            try (AoTDEconomySemanticBaseline.Scope ignored =
+                    AoTDEconomySemanticBaseline.beginMarketMutation(
+                            "update-market-again.reconcile-industry", market, industryId)) {
+                if (data.isPending(industryId)) {
+                    AoTDEconomySemanticBaseline.operation("industry.pending-suppression", market);
+                    applyPendingIndustrySuppression(industry);
+                } else {
+                    AoTDEconomySemanticBaseline.operation("industry.restore-active", market);
+                    restoreIndustry(industry);
+                }
+                reconciledIndustryIds.add(industryId);
+            }
         }
+
+        boolean authoritativeRefreshReady = true;
+        if (conditionsReapplied || !reconciledIndustryIds.isEmpty() || desiredStateChanged) {
+            authoritativeRefreshReady = refreshAuthoritativeSupplyDemand(market);
+        } else {
+            AoTDEconomySemanticBaseline.operation(
+                    "update-market-again.reconciliation-skipped-unchanged", market);
+        }
+
+        // Applying/unapplying industries and publishing supply/demand are one logical market
+        // transition. Keep desired transitions pending when BaseIndustry maps are temporarily not
+        // ready so the next scheduler pass repeats the idempotent materialization and snapshot.
+        if (authoritativeRefreshReady) {
+            for (String industryId : reconciledIndustryIds) {
+                data.markReconciled(industryId);
+            }
+            MarketRegistry.commitMaterializedState(market, generation);
+        } else {
+            AoTDEconomySemanticBaseline.operation(
+                    "update-market-again.materialized-not-ready", market);
+        }
+
+        // Trade inputs are captured only after ImmigrationTask. Publishing here
+        // would expose a pre-growth snapshot to the same iteration's global cut.
+        AoTDEconomySemanticBaseline.operation(
+                "update-market-again.trade-snapshot-deferred-post-immigration", market);
+    }
+    private static boolean refreshAuthoritativeSupplyDemand(MarketAPI market) {
+        long generation = MarketRegistry.getMarketDirtyGeneration(market);
+        if (AoTDSupplyDemandData.tryUpdateSupplyDemandDataAcrossMarket(market)
+                != AoTDSupplyDemandData.RefreshStatus.READY) return false;
+        AoTDIndustryData.getInstance(market).recordSupplyPublication(generation);
+        return true;
     }
 
     public static void applyPendingIndustrySuppression(Industry industry) {
@@ -140,7 +176,9 @@ public class AoTDUpdateMarketAgainTask extends UpdateMarketsAgainTask {
         );
         industry.getSupplyBonus().modifyFlat(AoTDIndustryData.source, -getReduction(), INITIAL_STAGE_DESC);
         industry.getDemandReduction().modifyFlat(AoTDIndustryData.source, getReduction(), INITIAL_STAGE_DESC);
+        AoTDEconomySemanticBaseline.operation("industry.apply.pending", 1L);
         industry.apply();
+        AoTDEconomySemanticBaseline.operation("industry.unapply.pending", 1L);
         AoTDIndustryRecipePlugin recipe = AoTDIndustryRecipeManager.getInstance().getActiveRecipe(industry);
         if (recipe == null || !(industry instanceof BaseIndustry base)) {
             industry.unapply();
@@ -164,8 +202,7 @@ public class AoTDUpdateMarketAgainTask extends UpdateMarketsAgainTask {
             }
         } finally {
             if (!direct) {
-                recipe.unapply(base);
-                recipe.unapplyMarketEffects(industry.getMarket(), industry.getId());
+                recipe.unapplyIndustryEffects(base);
             }
             industry.unapply();
         }
@@ -191,7 +228,9 @@ public class AoTDUpdateMarketAgainTask extends UpdateMarketsAgainTask {
             AoTDRecipeCondition.reapplyIndustry(industry);
             return;
         }
+        AoTDEconomySemanticBaseline.operation("industry.unapply.active", 1L);
         industry.unapply();
+        AoTDEconomySemanticBaseline.operation("industry.apply.active", 1L);
         industry.apply();
         AoTDToolboxFoodProd.refreshFoodBonus(industry);
     }

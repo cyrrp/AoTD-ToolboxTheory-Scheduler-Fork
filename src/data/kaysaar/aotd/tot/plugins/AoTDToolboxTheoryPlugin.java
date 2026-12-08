@@ -1,7 +1,6 @@
 package data.kaysaar.aotd.tot.plugins;
 
 
-import data.kaysaar.aotd.tot.entities.FrontierDeviceExpiry;
 import data.kaysaar.aotd.tot.recipes.AoTDNewIndustryDefaults;
 import data.kaysaar.aotd.tot.conditions.AoTDRecipeCondition;
 import ashlib.data.plugins.coreui.CommandTabMemoryManager;
@@ -13,8 +12,6 @@ import com.fs.starfarer.api.campaign.CustomEntitySpecAPI;
 import com.fs.starfarer.api.campaign.StarSystemAPI;
 import com.fs.starfarer.api.campaign.econ.*;
 import com.fs.starfarer.api.impl.SharedUnlockData;
-import com.fs.starfarer.api.impl.campaign.ids.Abilities;
-import com.fs.starfarer.api.impl.campaign.fleets.EconomyFleetRouteManager;
 import com.fs.starfarer.api.impl.campaign.graid.StandardGroundRaidObjectivesCreator;
 import com.fs.starfarer.api.impl.campaign.ids.*;
 import com.fs.starfarer.api.impl.campaign.intel.bar.events.BarEventManager;
@@ -47,12 +44,16 @@ import data.kaysaar.aotd.tot.intel.bar.events.AoTDDeliveryBarEventCreator;
 import data.kaysaar.aotd.tot.listeners.*;
 import data.kaysaar.aotd.tot.produciton.specs.AoTDProductionSpecManager;
 import data.kaysaar.aotd.tot.raids.AoTDStandardGroundRaidObjectivesCreator;
+import data.kaysaar.aotd.tot.compat.SchedulerBridge;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomy;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDEconomyRestoreCoordinator;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDGlobalEconomyCoordinator;
 import data.kaysaar.aotd.tot.scripts.coreui.IndustryTooltipPlacer;
 import data.kaysaar.aotd.tot.scripts.coreui.listeners.ColonyUIListener;
 import data.kaysaar.aotd.tot.scripts.coreui.listeners.MarketContextListenerInjector;
 import data.kaysaar.aotd.tot.scripts.economy.AoTDIndustryData;
-import data.kaysaar.aotd.tot.scripts.economy.AoTDWorkerManager;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDRuntimeEpoch;
+import data.kaysaar.aotd.tot.compat.MarketRegistry;
 import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDBlackMarketPlugin;
 import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDLocalResourcesSubmarketPlugin;
 import data.kaysaar.aotd.tot.scripts.submarket.aotd.AoTDMilitarySubmarketPlugin;
@@ -125,6 +126,8 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
 
     @Override
     public void onApplicationLoad() throws Exception {
+        SchedulerBridge.initialize();
+        SchedulerBridge.requireProductionProfile();
         AoTDContractRewardCreatorManager.addCreator(GenericBlueprintCreator.class.getName(), new GenericBlueprintCreator());
         AoTDContractRewardCreatorManager.addCreator(GenericSpecialItemCreator.class.getName(), new GenericSpecialItemCreator());
         AoTDContractRewardCreatorManager.addCreator(GenericAICoreCreator.class.getName(), new GenericAICoreCreator());
@@ -331,11 +334,18 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
         Economy econ = (Economy) Global.getSector().getEconomy();
         ReflectionUtilis.setPrivateVariableFromSuperclass("economy", Global.getSector(), new AoTDEconomy(econ.isSimMode(), econ));
         AoTDEconomy econ2 = (AoTDEconomy) Global.getSector().getEconomy();
+        bindEconomy(econ2, false, "new-game-economy");
         econ2.runMarketAdjustmentAfterEconomyCreation();
+        econ2.rebuildMarketRegistry();
         AoTDEconomy.runningPrePlayerEconomy = true;
         AoTDEconomyRouteManager.install();
         Global.getSector().registerPlugin(new AoTDCoreImplPlugin());
 
+    }
+    private static void bindEconomy(AoTDEconomy economy, boolean newCampaign, String reason) {
+        if (newCampaign) AoTDRuntimeEpoch.advanceCampaign(economy, reason);
+        else AoTDRuntimeEpoch.advanceEconomy(economy, reason);
+        MarketRegistry.clear();
     }
 
     public static boolean afterSaveState = true;
@@ -344,11 +354,10 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
     public void beforeGameSave() {
         afterSaveState = false;
         try {
-            AoTDWorkerManager.beginSaveAndWait();
+            AoTDGlobalEconomyCoordinator.flushDeliveredTimeForBoundary(AoTDGlobalEconomyCoordinator.BOUNDARY_SAVE);
             super.beforeGameSave();
         } catch (RuntimeException | Error ex) {
             afterSaveState = true;
-            AoTDWorkerManager.endSave();
             throw ex;
         }
     }
@@ -356,13 +365,13 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
     @Override
     public void afterGameSave() {
         afterSaveState = true;
-        AoTDWorkerManager.endSave();
+        AoTDEconomyRestoreCoordinator.consumeAfterSave(AoTDEconomy.getInstance());
     }
 
     @Override
     public void onGameSaveFailed() {
         afterSaveState = true;
-        AoTDWorkerManager.endSave();
+        AoTDEconomyRestoreCoordinator.consumeAfterSaveFailure(AoTDEconomy.getInstance());
     }
 
     public void createEvents() {
@@ -395,6 +404,12 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
 
     @Override
     public void onGameLoad(boolean newGame) {
+        AoTDEconomy economy = AoTDEconomy.getInstance();
+        bindEconomy(economy, true, newGame ? "new-game-load" : "save-load");
+        if (economy != null) {
+            AoTDEconomyRestoreCoordinator.consumeOnGameLoad(economy);
+            economy.rebuildMarketRegistry();
+        }
         Global.getSector().getGenericPlugins().addPlugin(new AoTDBuildObjectiveTypePicker(), true);
         AoTDNewIndustryDefaults.install();
         AoTDEconomyRouteManager.install();

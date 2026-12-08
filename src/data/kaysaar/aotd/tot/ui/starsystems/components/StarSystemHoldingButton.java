@@ -1,5 +1,6 @@
 package data.kaysaar.aotd.tot.ui.starsystems.components;
 
+import data.kaysaar.aotd.tot.ui.SafeSpriteLoader;
 import ashlib.data.plugins.ui.EntityWithNameComponent;
 import ashlib.data.plugins.ui.models.ButtonWithImageComponent;
 import ashlib.data.plugins.ui.models.CustomButton;
@@ -80,22 +81,12 @@ public class StarSystemHoldingButton extends CustomButton {
             float iconsize = 25;
             for (SectorEntityToken token : system.getEntitiesWithTag(AoTDTags.AOTD_OBJECTIVE)) {
                 if (!AoTDToolboxMisc.isSystemStructureVisible(token)) continue;
-                ImageViewer viewer = new ImageViewer(iconsize, iconsize, token.getCustomEntitySpec().getIconName());
-                if (token.getFaction() != null && !token.getFaction().getId().equals(Factions.NEUTRAL)) {
-                    viewer.setColorOverlay(token.getFaction().getBaseUIColor());
-                }
-                container.addComponent(viewer.getComponentPanel()).inTL(startingX, height / 2 - (iconsize / 2));
-                startingX += iconsize + 5;
+                startingX = addEntityIcon(container, token, startingX, iconsize);
             }
 
             for (SectorEntityToken token : system.getEntitiesWithTag(AoTDTags.AOTD_STABLE_LOCATION)) {
                 if (!AoTDToolboxMisc.isSystemStructureVisible(token)) continue;
-                ImageViewer viewer = new ImageViewer(iconsize, iconsize, token.getCustomEntitySpec().getIconName());
-                if (token.getFaction() != null && !token.getFaction().getId().equals(Factions.NEUTRAL)) {
-                    viewer.setColorOverlay(token.getFaction().getBaseUIColor());
-                }
-                container.addComponent(viewer.getComponentPanel()).inTL(startingX, height / 2 - (iconsize / 2));
-                startingX += iconsize + 5;
+                startingX = addEntityIcon(container, token, startingX, iconsize);
             }
             startingX += 15;
             float endX = StarSystemHoldingTable.getStartingX("income");
@@ -200,4 +191,28 @@ public class StarSystemHoldingButton extends CustomButton {
 
     }
 
+
+
+    private float addEntityIcon(
+            CustomPanelAPI container, SectorEntityToken token, float startingX, float iconSize) {
+        if (token == null || token.getCustomEntitySpec() == null) {
+            return startingX;
+        }
+        ImageViewer viewer =
+                SafeSpriteLoader.createImageViewerOrNull(
+                        iconSize,
+                        iconSize,
+                        token.getCustomEntitySpec().getIconName(),
+                        "Domain star-system entity " + token.getId());
+        if (viewer == null) {
+            return startingX;
+        }
+        if (token.getFaction() != null && !token.getFaction().getId().equals(Factions.NEUTRAL)) {
+            viewer.setColorOverlay(token.getFaction().getBaseUIColor());
+        }
+        container
+                .addComponent(viewer.getComponentPanel())
+                .inTL(startingX, height / 2 - (iconSize / 2));
+        return startingX + iconSize + 5;
+    }
 }

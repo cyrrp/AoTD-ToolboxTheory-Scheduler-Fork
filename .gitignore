@@ -1,4 +1,9 @@
-# Project exclude paths
+# Build output
+/.build/
 /out/
 pom.xml
+
+# IDE files
+.idea/
+*.iml
 .vscode/

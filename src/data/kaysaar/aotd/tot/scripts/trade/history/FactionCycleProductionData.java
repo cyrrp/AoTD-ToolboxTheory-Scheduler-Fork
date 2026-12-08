@@ -1,6 +1,6 @@
 package data.kaysaar.aotd.tot.scripts.trade.history;
 
-import data.kaysaar.aotd.tot.scripts.trade.manager.AoTDTradeManager;
+import data.kaysaar.aotd.tot.scripts.economy.AoTDSectorProductionDemandDataUtils;
 
 import java.util.LinkedHashMap;
 
@@ -10,19 +10,14 @@ public class FactionCycleProductionData {
     public FactionCycleProductionData(String factionId) {
         this.factionId = factionId;
     }
-    public void doEndOfMonth(int month){
-        LinkedHashMap<String,Integer>productionData = new LinkedHashMap<>();
-        LinkedHashMap<String,Integer>demandData = new LinkedHashMap<>();
-        for (String s : AoTDTradeManager.getInstance().getPossibleCommoditiesDemandedOrSupplied()) {
-            int dem = AoTDTradeManager.getInstance().getFactionTradeData(factionId).getFactionDemand(s);
-            int sup = AoTDTradeManager.getInstance().getFactionTradeData(factionId).getFactionSupply(s);
-            if (sup != 0) productionData.put(s,sup);
-            if (dem != 0) demandData.put(s,dem);
-        }
-        FactionProductionData data = new FactionProductionData(month,productionData,demandData);
-        cyclesOfData.put(month,data);
-
+    public void doEndOfMonth(int month) {
+        doEndOfMonth(month, AoTDSectorProductionDemandDataUtils.captureHistory());
     }
+
+    public void doEndOfMonth(int month, AoTDSectorProductionDemandDataUtils.HistoryTotals history) {
+        cyclesOfData.put(month, history.row(factionId, month));
+    }
+
     public FactionProductionData getProductionFromMonth(int month){
         if(cyclesOfData.containsKey(month)){
             return cyclesOfData.get(month);

@@ -1,17 +1,40 @@
-# Ashes of The Domain - Theory of Toolbox
+# AoTD - Theory of Toolbox - Scheduler Fork
 
-## Getting Started
+Version `2.0.1-spp1` provides the Ashes of the Domain economy module for
+Starsector `0.98.5a-RC9`. Its JAR is built from the full upstream 2.0.1
+source tree at `9c97a87` with the V11 scheduler integration. Global economy ticks use batched price and
+trade calculations. Opening a colony refreshes its local economy. The fork checks
+the Prepatcher production profile at startup.
 
-### Dependencies
+## Requirements
 
-| Mod | Download Source |
-|------|----------------|
-| **LazyLib** | [Forum Thread](https://fractalsoftworks.com/forum/index.php?topic=5444) |
-| **Ashlib** | [Forum Thread](https://fractalsoftworks.com/forum/index.php?topic=30808) |
-| **Building Menu Overhaul** | [Forum Thread](https://fractalsoftworks.com/forum/index.php?topic=31308) |
-| **Nexerelin** | [Forum Thread](https://fractalsoftworks.com/forum/index.php?topic=9175) |
-| **HMI (Hazard Mining Incorporated)** | [Forum Thread](https://fractalsoftworks.com/forum/index.php?topic=13236) |
+- Starsector 0.98.5a-RC9
+- LazyLib 3.0
+- Ashlib 2.3.1
+- Building Menu Overhaul 2.2.1
+- StarsectorPrepatcher 0.19.1
 
-### Installation
+## Installation
 
-- Replace `starfarer.api.jar` located in the `starsector-core` folder of the game with the one inside the `Ashes of  The Domain - Theory of Toolbox\0.98a` folder.
+1. Install the dependencies, following StarsectorPrepatcher's setup instructions.
+2. Move any existing Theory of Toolbox installation out of `mods/`.
+   The fork uses the same mod ID as upstream.
+3. Place this fork under `mods/` with `mod_info.json` directly inside its folder.
+4. Enable **zz AoTD - Theory of Toolbox - Scheduler Fork** and its dependencies
+   in the launcher.
+
+## Building from source
+
+Use JDK 17 with `javac` and `jar` on your PATH. Run `./build-jar.ps1`
+in PowerShell or `bash build-jar.sh` in Bash. Both write
+`jars/AoTDToolboxTheory.jar`.
+
+When the checkout is under `mods/`, the build finds the game automatically.
+For another layout, set `STARSECTOR_ROOT` to the game directory.
+`MODS_ROOT` defaults to its `mods/` directory.
+
+Compilation also needs the Vaults of Knowledge 6.0.1, Seats of Power 3.3.1,
+Nexerelin and HMI JARs. To supply any companion JAR outside an installed mod,
+set `DEPS_DIR` to a directory containing it. The build checks that directory
+first and accepts plain or version-prefixed names such as `ashlib.jar` or
+`2.3.1-ashlib.jar`.

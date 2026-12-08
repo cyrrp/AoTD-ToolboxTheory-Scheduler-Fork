@@ -105,7 +105,7 @@ public class CommodityButtonOnHover implements TooltipMakerAPI.TooltipCreator {
                 tooltip.addPara("No Data: %s", 3f, Misc.getPositiveHighlightColor(), "+" + Misc.getWithDGS(unknown));
 
             }
-            for (MutableStat.StatMod value : com.getSupplyDemandData().getAdditionalProduction().getFlatMods().values()) {
+            for (MutableStat.StatMod value : com.getSupplyDemandData().getAdditionalProduction().flatModifiers()) {
                 int raw = com.getSupplyDemandData().getRawAdditionalProduction(value, market);
                 if (raw > 0) {
                     String name = value.getDesc();
