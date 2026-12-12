@@ -15,6 +15,7 @@ import com.fs.starfarer.api.util.Misc;
 import data.kaysaar.aotd.tot.entities.AoTDStableStructureScaffold;
 import data.kaysaar.aotd.tot.ids.AoTDTags;
 import data.kaysaar.aotd.tot.misc.AoTDToolboxMisc;
+import data.kaysaar.aotd.tot.stablestructures.impl.AoTDPlanetarySolarArrayImpl;
 import org.lwjgl.util.vector.Vector2f;
 
 import java.util.Objects;
@@ -327,9 +328,25 @@ public class AoTDStableStructureConstruction {
         if (canCancelUpgrade(impl)) cancelUpgrade(impl);
         else if (impl.getPrepaidUpgradeCredits() > 0f) impl.clearQueuedUpgrades();
 
+        returnInstalledEquipment(impl);
+        impl.notifyRemoved();
+        restoreStableLocation(current);
+
+        location.removeEntity(current);
+        current.setExpired(true);
+        if (impl instanceof AoTDPlanetarySolarArrayImpl array && Global.getSettings().getModManager().isModEnabled("Terraforming & Station Construction")) {
+            MarketAPI market = array.getTargetMarket();
+            if (market != null) market.removeIndustry("BOGGLED_STELLAR_REFLECTOR_ARRAY", MarketAPI.MarketInteractionMode.REMOTE, false);
+        }
+        if (refund > 0L) Global.getSector().getPlayerFleet().getCargo().getCredits().add(refund);
+        requestUIRefresh(system);
+        return true;
+    }
+
+    public static void returnInstalledEquipment(AoTDStableStructureImpl impl) {
         if (impl.getAICoreId() != null) {
             CargoAPI cargo = Global.getSector().getPlayerFleet().getCargo();
-            for (MarketAPI market : AoTDStableStructureImpl.getSystemStorageMarkets(current.getStarSystem())) {
+            for (MarketAPI market : AoTDStableStructureImpl.getSystemStorageMarkets(impl.getCurrentlyTiedEntity().getStarSystem())) {
                 cargo = market.getSubmarket(Submarkets.SUBMARKET_STORAGE).getCargo();
                 break;
             }
@@ -338,15 +355,6 @@ public class AoTDStableStructureConstruction {
         if (impl.getItemId() != null && Global.getSettings().getSpecialItemSpec(impl.getItemId()) != null) {
             Global.getSector().getPlayerFleet().getCargo().addSpecial(new SpecialItemData(impl.getItemId(), null), 1);
         }
-
-        impl.notifyRemoved();
-        restoreStableLocation(current);
-
-        location.removeEntity(current);
-        current.setExpired(true);
-        if (refund > 0L) Global.getSector().getPlayerFleet().getCargo().getCredits().add(refund);
-        requestUIRefresh(system);
-        return true;
     }
 
     public static void cancelScaffold(AoTDStableStructureImpl impl) {

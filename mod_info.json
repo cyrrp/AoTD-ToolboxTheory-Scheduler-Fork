@@ -3,9 +3,9 @@
     "name": "zz AoTD - Theory of Toolbox - Scheduler Fork",
     "author": "Kaysaar",
     "utility": "false",
-    "version": "2.0.1-spp1",
-    "description": "The economy overhaul module used by other Ashes of the Domain modules, rebuilt for Starsector 0.98.5a-RC9.",
-    "gameVersion": "0.98.5a-RC9",
+    "version": "2.0.2-spp1",
+    "description": "The economy overhaul module used by other Ashes of the Domain modules, rebuilt for Starsector 0.98.5a-RC10.",
+    "gameVersion": "0.98.5a-RC10",
     "jars": [
         "jars/AoTDToolboxTheory.jar"
     ],
@@ -28,7 +28,7 @@
         {
             "id": "starsector_prepatcher",
             "name": "StarsectorPrepatcher",
-            "version": "0.19.1"
+            "version": "0.20.0"
         }
     ],
     "modPlugin": "data.kaysaar.aotd.tot.plugins.AoTDToolboxTheoryPlugin"

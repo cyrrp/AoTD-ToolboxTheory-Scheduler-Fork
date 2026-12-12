@@ -336,7 +336,7 @@ public class AoTDEconomyReachStepper extends ReachEconomyStepper {
     }
 
     private boolean advanceScheduledTasks(boolean mustFinish) {
-        // RC9 increments this once on entry to CampaignState.advance, before its substep loop.
+        // RC10 increments this once on entry to CampaignState.advance, before its substep loop.
         if (budgetFrame != CampaignState.frame) {
             budgetFrame = CampaignState.frame;
             spentNanos = 0;

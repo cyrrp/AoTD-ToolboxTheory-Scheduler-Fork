@@ -27,7 +27,7 @@ public class AoTDAvailableStat extends MutableStatWithTempMods implements Boolea
         if (marketOwner != null) MarketRegistry.markDirty(marketOwner, MarketRegistry.DIRTY_TRADE | MarketRegistry.PRICE_WORK_MASK);
     }
 
-    // RC9 requires the two public excess/deficit fields to contain exact vanilla stats.
+    // RC10 requires the two public excess/deficit fields to contain exact vanilla stats.
     // Read membership without exposing either live map (getMods disables deadline scheduling).
     private static final VarHandle TIMER_MAP;
     static {

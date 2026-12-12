@@ -36,26 +36,41 @@ public abstract class AoTDPlanetarySolarArrayImpl extends AoTDLinkedStructureImp
     public static void assignExistingArrays(StarSystemAPI system, String entityId) {
         AoTDStableStructureSpec spec = AoTDStableStructureSpecManager.getSpec(entityId);
         if (spec == null) return;
-        LinkedHashMap<PlanetAPI, ArrayList<SectorEntityToken>> arrays = new LinkedHashMap<>();
+        LinkedHashMap<SectorEntityToken, ArrayList<SectorEntityToken>> arrays = new LinkedHashMap<>();
         for (SectorEntityToken token : system.getCustomEntities()) {
             if (!entityId.equals(token.getCustomEntityType()) || token.isExpired() || token.hasTag(LINKED_ENTITY)
-                    || AoTDToolboxMisc.hasIgnoreSystemStructuresTag(token)
-                    || token.getMemoryWithoutUpdate().contains(AoTDStableStructureSpecManager.memKeyInEntities)) continue;
-            if (token.getOrbitFocus() instanceof PlanetAPI planet && !planet.isStar()) {
-                arrays.computeIfAbsent(planet, key -> new ArrayList<>()).add(token);
-            }
+                    || AoTDToolboxMisc.hasIgnoreSystemStructuresTag(token)) continue;
+            SectorEntityToken focus = token.getOrbitFocus();
+            Object stored = token.getMemoryWithoutUpdate().get(AoTDStableStructureSpecManager.memKeyInEntities);
+            if (focus == null || stored != null && !(stored instanceof AoTDPlanetarySolarArrayImpl)) continue;
+            arrays.computeIfAbsent(focus, key -> new ArrayList<>()).add(token);
         }
-        arrays.forEach((planet, members) -> {
-            if (!(spec.getImplClassInstance() instanceof AoTDPlanetarySolarArrayImpl array)) return;
-            float angle = array.getArrayAngle(planet);
-            SectorEntityToken primary = members.stream().min(Comparator.comparingDouble(
-                    token -> Misc.getAngleDiff(token.getCircularOrbitAngle(), angle))).get();
-            array.setConstructionFocus(planet);
+        arrays.forEach((focus, members) -> {
+            float angle = focus.getCircularOrbitAngle() + (Entities.STELLAR_SHADE.equals(entityId) ? 180f : 0f);
+            SectorEntityToken primary = members.stream().min(Comparator
+                    .comparing((SectorEntityToken token) -> !token.getMemoryWithoutUpdate().contains(AoTDStableStructureConstruction.USES_STABLE_LOCATION))
+                    .thenComparingDouble(token -> Misc.getAngleDiff(token.getCircularOrbitAngle(), angle))).get();
+            Object stored = primary.getMemoryWithoutUpdate().get(AoTDStableStructureSpecManager.memKeyInEntities);
+            if (stored == null) stored = spec.getImplClassInstance();
+            if (!(stored instanceof AoTDPlanetarySolarArrayImpl array)) return;
+            if (members.size() == 1 && array.currentlyAssignedToken == primary
+                    && primary.getMemoryWithoutUpdate().contains(AoTDStableStructureConstruction.USES_STABLE_LOCATION)
+                    && !primary.getMemoryWithoutUpdate().getBoolean(AoTDStableStructureConstruction.USES_STABLE_LOCATION)) return;
+            array.setConstructionFocus(focus);
             array.setCurrentlyAssignedToken(primary);
             primary.getMemoryWithoutUpdate().set(AoTDStableStructureConstruction.USES_STABLE_LOCATION, false);
             array.reserveMarket();
             for (SectorEntityToken token : members) {
                 if (token == primary) continue;
+                Object previous = token.getMemoryWithoutUpdate().get(AoTDStableStructureSpecManager.memKeyInEntities);
+                if (previous instanceof AoTDPlanetarySolarArrayImpl companion) {
+                    array.linkedEntities.addAll(companion.linkedEntities);
+                    companion.linkedEntities.clear();
+                    array.appliedSolarArray |= companion.appliedSolarArray;
+                    companion.appliedSolarArray = false;
+                    AoTDStableStructureConstruction.returnInstalledEquipment(companion);
+                    companion.notifyRemoved();
+                }
                 array.linkEntity(token);
                 if (AoTDToolboxMisc.isStoryCriticalStructure(token)) primary.addTag(AoTDTags.STORY_CRITICAL);
             }
@@ -96,7 +111,7 @@ public abstract class AoTDPlanetarySolarArrayImpl extends AoTDLinkedStructureImp
     @Override
     public void setConstructionFocus(SectorEntityToken focus) {
         targetPlanet = focus instanceof PlanetAPI ? (PlanetAPI) focus : null;
-        targetMarket = targetPlanet == null ? null : targetPlanet.getMarket();
+        targetMarket = focus == null ? null : focus.getMarket();
     }
 
     public boolean isHotPlanet(PlanetAPI planet) {

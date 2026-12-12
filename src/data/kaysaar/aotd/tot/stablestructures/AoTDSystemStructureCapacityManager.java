@@ -3,6 +3,8 @@ package data.kaysaar.aotd.tot.stablestructures;
 import com.fs.starfarer.api.campaign.SectorEntityToken;
 import com.fs.starfarer.api.campaign.StarSystemAPI;
 import com.fs.starfarer.api.combat.MutableStat;
+import com.fs.starfarer.api.impl.campaign.ids.Entities;
+import data.kaysaar.aotd.tot.stablestructures.impl.AoTDPlanetarySolarArrayImpl;
 import data.kaysaar.aotd.tot.misc.AoTDToolboxMisc;
 
 import java.util.LinkedHashMap;
@@ -19,6 +21,8 @@ public class AoTDSystemStructureCapacityManager {
     public static void update(StarSystemAPI system) {
         if (system == null) return;
 
+        AoTDPlanetarySolarArrayImpl.assignExistingArrays(system, Entities.STELLAR_SHADE);
+        AoTDPlanetarySolarArrayImpl.assignExistingArrays(system, Entities.STELLAR_MIRROR);
         LinkedHashMap<String, Integer> bonuses = new LinkedHashMap<>();
         for (SectorEntityToken token : system.getAllEntities()) {
             if (token.isExpired() || token.hasTag(AoTDLinkedStructureImpl.LINKED_ENTITY) || token.getCustomEntitySpec() == null) continue;

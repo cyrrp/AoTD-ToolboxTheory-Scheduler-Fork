@@ -47,7 +47,7 @@ public class SparseTradeCaptureTest {
         int keys() { return demand.size() + supply.size(); }
     }
 
-    // Only the RC9 campaign constructor needs a running game. All quantity and conversion code is real.
+    // Only the RC10 campaign constructor needs a running game. All quantity and conversion code is real.
     static final class Commodity extends AoTDCommodityOnMarket {
         String id;
         AoTDAvailableStat available;

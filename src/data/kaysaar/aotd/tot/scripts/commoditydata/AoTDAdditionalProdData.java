@@ -246,7 +246,7 @@ public class AoTDAdditionalProdData extends MutableStatWithTempMods {
     }
 
     /**
-     * RC9 exposes a concrete HashMap. Keep its ordered live views and wake cleanup even if a
+     * RC10 exposes a concrete HashMap. Keep its ordered live views and wake cleanup even if a
      * caller retained an empty map across sleeping frames. Its collection views can only remove
      * keys, so removal leaves cleanup pending until advance prunes the source annotations.
      */

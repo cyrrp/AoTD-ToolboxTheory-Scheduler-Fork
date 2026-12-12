@@ -103,7 +103,7 @@ public class OuterFrameBudgetTest {
     }
 
     public static void main(String[] args) throws Exception {
-        // Initialize RC9's settings for Economy.<clinit> without starting the graphical game.
+        // Initialize RC10's settings for Economy.<clinit> without starting the graphical game.
         Path settingsFile = Path.of(System.getenv("STARSECTOR_ROOT"),"starsector-core","data","config","settings.json");
         var settings = new JSONObject(Files.readString(settingsFile).replaceAll("(?m)#.*$", ""));
         for (var field : StarfarerSettings.class.getDeclaredFields()) {

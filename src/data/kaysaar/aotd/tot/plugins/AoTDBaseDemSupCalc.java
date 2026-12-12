@@ -96,7 +96,7 @@ public class AoTDBaseDemSupCalc implements AoTDDemSupCalc{
                     && stat.getClass() == MutableStat.class && AoTDCommodityEconSpecManager.getListeners().isEmpty();
         }
 
-        // Match RC9 createCopy/recompute even if an exposed modifier map was edited directly.
+        // Match RC10 createCopy/recompute even if an exposed modifier map was edited directly.
         private static float sum(java.util.Map<String, MutableStat.StatMod> modifiers) {
             float total = 0f;
             for (MutableStat.StatMod mod : modifiers.values()) total += mod.value;

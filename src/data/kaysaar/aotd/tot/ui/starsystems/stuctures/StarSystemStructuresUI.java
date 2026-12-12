@@ -136,49 +136,31 @@ public class StarSystemStructuresUI implements ExtendedUIPanelPlugin {
                 25,
                 false
         );
-        float separator = 10;              // fixed
-        float rowGap = 20;                 // vertical gap between rows (tweak)
+        float separator = 10f;
+        float rowGap = 20f;
         float availableWidth = contentPanel.getPosition().getWidth();
-
         float widgetW = StableStructureWidget.width;
-        float widgetH = StableStructureWidget.height; // <-- use your widget height constant
-
         List<SectorEntityToken> objs = getStructureEntities();
         displayedEntities = new ArrayList<>(objs);
-        int total = objs.size();
         int structuresUsed = AoTDToolboxMisc.getUsedSystemStructureSlots(system);
         displayedUsedSlots = structuresUsed;
 
-        int perRow = (int) Math.floor((availableWidth + separator) / (widgetW + separator));
-        perRow = Math.max(1, perRow);
-
-        int rowsPlaced = (total + perRow - 1) / perRow;
-
-        // Place
-        for (int i = 0; i < total; i++) {
-            int row = i / perRow;
-            int col = i % perRow;
-
-
-            int rowStartIndex = row * perRow;
-            int remaining = total - rowStartIndex;
-            int itemsThisRow = Math.min(perRow, remaining);
-
-            float rowW = itemsThisRow * widgetW + (itemsThisRow - 1) * separator;
-            float startX = Math.round((availableWidth - rowW) * 0.5f);  // centered
-
-            float x = startX + col * (widgetW + separator);
-            float y = row * (widgetH + rowGap);
-
-            SectorEntityToken token = objs.get(i);
-            StableStructureWidget widget = new StableStructureWidget(token, this::requestRefresh);
-
-            tooltip.addCustom(widget.getMainPanel(), 0f).getPosition().inTL(x, y);
+        int perRow = Math.max(1, (int) ((availableWidth + separator) / (widgetW + separator)));
+        for (int first = 0; first < objs.size(); first += perRow) {
+            int count = Math.min(perRow, objs.size() - first);
+            float rowWidth = count * widgetW + (count - 1) * separator;
+            float x = Math.round((availableWidth - rowWidth) * 0.5f);
+            CustomPanelAPI row = contentPanel.createCustomPanel(availableWidth, StableStructureWidget.height, null);
+            float rowHeight = 0f;
+            for (int col = 0; col < count; col++) {
+                StableStructureWidget widget = new StableStructureWidget(objs.get(first + col), this::requestRefresh);
+                row.addComponent(widget.getMainPanel()).inTL(x, 0f);
+                rowHeight = Math.max(rowHeight, widget.getMainPanel().getPosition().getHeight());
+                x += widgetW + separator;
+            }
+            row.getPosition().setSize(availableWidth, rowHeight);
+            tooltip.addCustom(row, first == 0 ? 0f : rowGap);
         }
-
-
-        float neededHeight = rowsPlaced * widgetH + Math.max(0, rowsPlaced - 1) * rowGap;
-        tooltip.setHeightSoFar(neededHeight);
         tooltipBottom.setParaFont(Fonts.INSIGNIA_LARGE);
         displayedCapacity = AoTDToolboxMisc.getSystemStructureCapacityStat(system).getModifiedInt();
         LabelAPI label = tooltipBottom.addPara("System Structures: %s / %s", 0f, Misc.getGrayColor(),

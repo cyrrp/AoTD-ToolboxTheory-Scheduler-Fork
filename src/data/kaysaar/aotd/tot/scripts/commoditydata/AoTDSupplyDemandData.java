@@ -629,7 +629,7 @@ public class AoTDSupplyDemandData {
         return available;
     }
 
-    // RC9 getAllDemand/getAllSupply filter by modified value. This hides suppressed demand
+    // RC10 getAllDemand/getAllSupply filter by modified value. This hides suppressed demand
     // and production whose raw multiplier is zero; the per-id accessors also insert on a miss.
     private static final java.lang.invoke.VarHandle BASE_DEMAND;
     static {

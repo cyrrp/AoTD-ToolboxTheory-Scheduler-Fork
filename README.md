@@ -1,18 +1,18 @@
 # AoTD - Theory of Toolbox - Scheduler Fork
 
-Version `2.0.1-spp1` provides the Ashes of the Domain economy module for
-Starsector `0.98.5a-RC9`. Its JAR is built from the full upstream 2.0.1
-source tree at `9c97a87` with the V11 scheduler integration. Global economy ticks use batched price and
+Version `2.0.2-spp1` provides the Ashes of the Domain economy module for
+Starsector `0.98.5a-RC10`. Its JAR is built from the full upstream 2.0.2
+source tree at `4e73fb4` with the V11 scheduler integration. Global economy ticks use batched price and
 trade calculations. Opening a colony refreshes its local economy. The fork checks
 the Prepatcher production profile at startup.
 
 ## Requirements
 
-- Starsector 0.98.5a-RC9
+- Starsector 0.98.5a-RC10
 - LazyLib 3.0
 - Ashlib 2.3.1
 - Building Menu Overhaul 2.2.1
-- StarsectorPrepatcher 0.19.1
+- [StarsectorPrepatcher](https://github.com/cyrrp/StarsectorPrepatcher) 0.20.0 for RC10 with V11 bridge support
 
 ## Installation
 

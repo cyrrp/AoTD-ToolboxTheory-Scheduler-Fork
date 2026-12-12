@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.2-spp1
+
+- Updated to Theory of Toolbox 2.0.2 for Starsector 0.98.5a-RC10 with the V11
+  scheduler bridge. The five upstream source files at `4e73fb4` reproduce all
+  eight classes changed in the official 2.0.2 JAR.
+- Fixed handling of Stellar Shades and Stellar Mirrors with Terraforming &
+  Station Construction. System structure widgets now adjust their height and
+  image borders while retaining the fork's checks for unavailable sprites.
+- Updated the StarsectorPrepatcher requirement to 0.20.0 and corrected the
+  fork's version check and download links.
+
 ## 2.0.1-spp1
 
 - Rebuilt Theory of Toolbox from all 351 upstream 2.0.1 Java sources for
