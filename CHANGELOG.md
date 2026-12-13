@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2-spp2
+
+- Fixed a launcher dependency check that disabled the Scheduler Fork, Seats of
+  Power and Vaults of Knowledge with StarsectorPrepatcher 0.21.0. The fork
+  still requires StarsectorPrepatcher and checks its V11 bridge at startup.
+- Compatible with StarsectorPrepatcher 0.20.0 and 0.21.0 on Starsector
+  0.98.5a-RC10. Economy behavior and the fork's save format are unchanged.
+
 ## 2.0.2-spp1
 
 - Updated to Theory of Toolbox 2.0.2 for Starsector 0.98.5a-RC10 with the V11
