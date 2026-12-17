@@ -374,8 +374,6 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
         afterSaveState = false;
         try {
             AoTDGlobalEconomyCoordinator.flushDeliveredTimeForBoundary(AoTDGlobalEconomyCoordinator.BOUNDARY_SAVE);
-            // Legacy markets may have no surviving commodity to trigger migration on first use.
-            AoTDAvailableStat.upgradeSavedModifiers(Global.getSector().getEconomy().getMarketsCopy());
             super.beforeGameSave();
         } catch (RuntimeException | Error ex) {
             afterSaveState = true;

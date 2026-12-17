@@ -72,9 +72,17 @@ public class CommoditySaveTest {
         var memory = new LinkedHashMap<String, Object>();
         memory.put(KEY, graph[0]);
         var commodity = commodity(memory, "exact");
-        AoTDAvailableStat.upgradeSavedModifiers(List.of(commodity.getMarket()));
+        var available = new AoTDAvailableStat(0);
+        var first = available.getSupplyDemandData(commodity, false);
         var live = (Map<String, SavedAdditionalModifiers>) memory.get(KEY);
-        require(live.get("exact").production == graph[1], "migration detached a live stat");
+        require(live instanceof AoTDAvailableStat.ModifierMap, "first access did not upgrade legacy map");
+        require(first.additionalProduction == graph[1] && live.get("exact").production == graph[1],
+                "first access detached a live stat");
+        available.getSupplyDemandData(commodity, false);
+        require(memory.get(KEY) == live, "repeated access replaced the map");
+        var untouched = (Map<?, ?>) x.fromXML(x.toXML(graph[0]));
+        require(untouched.size() == legacy.size() && ((SavedAdditionalModifiers) untouched.get("timer"))
+                .demand.hasMod("temp"), "untouched legacy map lost data");
         var retained = live.get("empty").demand;
         var failure = new IllegalStateException("simulated write failure");
         try {

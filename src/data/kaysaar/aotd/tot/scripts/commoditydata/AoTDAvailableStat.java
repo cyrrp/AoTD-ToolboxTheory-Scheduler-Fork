@@ -129,32 +129,26 @@ public class AoTDAvailableStat extends MutableStatWithTempMods implements Boolea
     }
 
     @SuppressWarnings("unchecked")
-    private static LinkedHashMap<String, SavedAdditionalModifiers> modifierMap(MarketAPI market, boolean create) {
+    private static LinkedHashMap<String, SavedAdditionalModifiers> modifierMap(MarketAPI market) {
         var memory = market.getMemoryWithoutUpdate();
         Object saved = memory.get(ADDITIONAL_MODIFIERS_KEY);
-        if (saved instanceof ModifierMap current) return current;
+        // Only plain maps from older saves need a new wrapper. Reuse all live stat objects.
+        if (saved instanceof LinkedHashMap<?, ?> map && map.getClass() != LinkedHashMap.class) {
+            return (LinkedHashMap<String, SavedAdditionalModifiers>) map;
+        }
         ModifierMap modifiers = new ModifierMap();
         if (saved instanceof LinkedHashMap<?, ?> map) {
-            // Migrate only the plain map used by earlier releases. Preserve foreign subclasses.
-            var old = (LinkedHashMap<String, SavedAdditionalModifiers>) map;
-            if (map.getClass() != LinkedHashMap.class) return old;
-            modifiers.putAll(old);
-        } else if (!create) {
-            return null;
+            modifiers.putAll((LinkedHashMap<String, SavedAdditionalModifiers>) map);
         }
         memory.set(ADDITIONAL_MODIFIERS_KEY, modifiers);
         return modifiers;
-    }
-
-    public static void upgradeSavedModifiers(Iterable<MarketAPI> markets) {
-        for (MarketAPI market : markets) modifierMap(market, false);
     }
 
     private void linkSavedAdditionalModifiers(CommodityOnMarketAPI commodity) {
         if (commodity == null || commodity.getMarket() == null || supplyDemandData == null) return;
 
         marketOwner = commodity.getMarket();
-        LinkedHashMap<String, SavedAdditionalModifiers> modifiers = modifierMap(marketOwner, true);
+        LinkedHashMap<String, SavedAdditionalModifiers> modifiers = modifierMap(marketOwner);
 
         SavedAdditionalModifiers entry = modifiers.get(commodity.getId());
         if (entry == null) {

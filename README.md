@@ -31,9 +31,9 @@ economy updates after loading a save.
 ## Updating from 2.0.2-spp1 or 2.0.2-spp2
 
 Back up the campaign and replace the fork folder. Load your existing campaign
-and save it again to remove empty market modifier entries from the save file.
-No new game or manual XML editing is needed. The size reduction depends on the
-number of markets and commodities in your campaign.
+and save it again. The fork starts skipping empty modifier entries for each
+market as the game accesses its commodities. No new game or manual XML editing
+is needed.
 
 **Keep the backup if you might downgrade.** Saves written by `2.0.2-spp3` use
 short XML names that earlier releases cannot read.
