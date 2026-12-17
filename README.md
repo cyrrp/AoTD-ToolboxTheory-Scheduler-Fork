@@ -1,6 +1,6 @@
 # AoTD - Theory of Toolbox - Scheduler Fork
 
-Version `2.0.2-spp2` provides the Ashes of the Domain economy module for
+Version `2.0.2-spp3` provides the Ashes of the Domain economy module for
 Starsector `0.98.5a-RC10`. Its JAR is built from the full upstream 2.0.2
 source tree at `4e73fb4` with the V11 scheduler integration. Global economy ticks use batched price and
 trade calculations. Opening a colony refreshes its local economy. The fork checks
@@ -27,6 +27,16 @@ the Prepatcher production profile at startup.
 If you started or saved a campaign with the Scheduler Fork, keep using the fork.
 Switching back to the original Theory of Toolbox can crash the game when the
 economy updates after loading a save.
+
+## Updating from 2.0.2-spp1 or 2.0.2-spp2
+
+Back up the campaign and replace the fork folder. Load your existing campaign
+and save it again to remove empty market modifier entries from the save file.
+No new game or manual XML editing is needed. The size reduction depends on the
+number of markets and commodities in your campaign.
+
+**Keep the backup if you might downgrade.** Saves written by `2.0.2-spp3` use
+short XML names that earlier releases cannot read.
 
 ## Building from source
 

@@ -9,8 +9,13 @@ import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.combat.MutableStatWithTempMods;
 import com.fs.starfarer.api.util.IntervalUtil;
+import com.thoughtworks.xstream.XStream;
+import com.thoughtworks.xstream.converters.MarshallingContext;
+import com.thoughtworks.xstream.converters.collections.MapConverter;
+import com.thoughtworks.xstream.io.HierarchicalStreamWriter;
 
 import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class AoTDAvailableStat extends MutableStatWithTempMods implements BooleanSupplier {
 
@@ -89,6 +94,33 @@ public class AoTDAvailableStat extends MutableStatWithTempMods implements Boolea
             production = data.additionalProduction;
             demand = data.additionalDemand;
         }
+
+        private boolean isEmptyForSave() {
+            return getClass() == SavedAdditionalModifiers.class
+                    && (production == null || production.isEmptyForSave())
+                    && (demand == null || demand.isEmptyForSave());
+        }
+    }
+
+    // Keep every live link, including empty stats held by other mods. Filter only the XML
+    // projection so late mutations and failed saves never require a detach/restore pass.
+    public static final class ModifierMap extends LinkedHashMap<String, SavedAdditionalModifiers> {}
+
+    public static void configureModifierSave(XStream x) {
+        x.alias("aotdMods", ModifierMap.class);
+        x.alias("aotdMod", SavedAdditionalModifiers.class);
+        x.registerConverter(new MapConverter(x.getMapper(), ModifierMap.class) {
+            @Override
+            public void marshal(Object source, HierarchicalStreamWriter writer, MarshallingContext context) {
+                Map<Object, Object> persistent = new LinkedHashMap<>();
+                ((Map<?, ?>) source).forEach((key, value) -> {
+                    if (!(value instanceof SavedAdditionalModifiers entry) || !entry.isEmptyForSave()) {
+                        persistent.put(key, value);
+                    }
+                });
+                super.marshal(persistent, writer, context);
+            }
+        });
     }
 
     public AoTDAvailableStat(float base) {
@@ -97,20 +129,32 @@ public class AoTDAvailableStat extends MutableStatWithTempMods implements Boolea
     }
 
     @SuppressWarnings("unchecked")
+    private static LinkedHashMap<String, SavedAdditionalModifiers> modifierMap(MarketAPI market, boolean create) {
+        var memory = market.getMemoryWithoutUpdate();
+        Object saved = memory.get(ADDITIONAL_MODIFIERS_KEY);
+        if (saved instanceof ModifierMap current) return current;
+        ModifierMap modifiers = new ModifierMap();
+        if (saved instanceof LinkedHashMap<?, ?> map) {
+            // Migrate only the plain map used by earlier releases. Preserve foreign subclasses.
+            var old = (LinkedHashMap<String, SavedAdditionalModifiers>) map;
+            if (map.getClass() != LinkedHashMap.class) return old;
+            modifiers.putAll(old);
+        } else if (!create) {
+            return null;
+        }
+        memory.set(ADDITIONAL_MODIFIERS_KEY, modifiers);
+        return modifiers;
+    }
+
+    public static void upgradeSavedModifiers(Iterable<MarketAPI> markets) {
+        for (MarketAPI market : markets) modifierMap(market, false);
+    }
+
     private void linkSavedAdditionalModifiers(CommodityOnMarketAPI commodity) {
         if (commodity == null || commodity.getMarket() == null || supplyDemandData == null) return;
 
-        MarketAPI market = commodity.getMarket();
-        marketOwner = market;
-        Object saved = market.getMemoryWithoutUpdate().get(ADDITIONAL_MODIFIERS_KEY);
-        LinkedHashMap<String, SavedAdditionalModifiers> modifiers;
-
-        if (saved instanceof LinkedHashMap) {
-            modifiers = (LinkedHashMap<String, SavedAdditionalModifiers>) saved;
-        } else {
-            modifiers = new LinkedHashMap<>();
-            market.getMemoryWithoutUpdate().set(ADDITIONAL_MODIFIERS_KEY, modifiers);
-        }
+        marketOwner = commodity.getMarket();
+        LinkedHashMap<String, SavedAdditionalModifiers> modifiers = modifierMap(marketOwner, true);
 
         SavedAdditionalModifiers entry = modifiers.get(commodity.getId());
         if (entry == null) {

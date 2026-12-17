@@ -48,6 +48,19 @@ public class AoTDAdditionalProdData extends MutableStatWithTempMods {
         return temporalWork;
     }
 
+    boolean isEmptyForSave() {
+        if (getClass() != AoTDAdditionalProdData.class || base != 0f || modified != 0f
+                || !beforeIndustries.isEmpty() || !exactSources.isEmpty()
+                || AoTDAvailableStat.hasTimers(this)) return false;
+        // MutableStat.isUnmodified calls getFlatMods. Don't expose a mutable view during a save.
+        ownedAccess++;
+        try {
+            return super.isUnmodified();
+        } finally {
+            ownedAccess--;
+        }
+    }
+
     private void updateWork() {
         Set<String> sources = super.getFlatMods().keySet();
         boolean cleanup = exposedFlatMap != null

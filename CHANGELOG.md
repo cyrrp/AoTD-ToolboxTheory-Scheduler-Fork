@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.2-spp3
+
+- Reduced campaign save size by skipping empty production and demand entries
+  in market memory and shortening frequently repeated XML class names.
+  Active modifiers and their timers remain linked during saves.
+- Existing 2.0.2 Scheduler Fork campaigns benefit on the next save. Back up
+  before updating. Earlier releases cannot read the new XML names.
+- Retained the V11 bridge and the existing Prepatcher requirements.
+
 ## 2.0.2-spp2
 
 - Fixed a launcher dependency check that disabled the Scheduler Fork, Seats of

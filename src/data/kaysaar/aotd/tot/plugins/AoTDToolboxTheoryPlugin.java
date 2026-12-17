@@ -6,6 +6,9 @@ import data.kaysaar.aotd.tot.conditions.AoTDRecipeCondition;
 import ashlib.data.plugins.coreui.CommandTabMemoryManager;
 import com.fs.starfarer.api.BaseModPlugin;
 import com.fs.starfarer.api.Global;
+import com.thoughtworks.xstream.XStream;
+import data.kaysaar.aotd.tot.scripts.commoditydata.*;
+import data.kaysaar.aotd.tot.scripts.trade.route.AoTDEconomyFleetAssigmentAI;
 
 import com.fs.starfarer.api.campaign.CustomCampaignEntityAPI;
 import com.fs.starfarer.api.campaign.CustomEntitySpecAPI;
@@ -351,10 +354,28 @@ public class AoTDToolboxTheoryPlugin extends BaseModPlugin implements MarketCont
     public static boolean afterSaveState = true;
 
     @Override
+    public void configureXStream(XStream x) {
+        super.configureXStream(x);
+        AoTDAvailableStat.configureModifierSave(x);
+        x.alias("aotdCom", AoTDCommodityOnMarket.class);
+        x.alias("aotdAvail", AoTDAvailableStat.class);
+        x.alias("aotdProd", AoTDAdditionalProdData.class);
+        x.alias("aotdSD", AoTDSupplyDemandData.class);
+        x.alias("aotdED", AoTDExcDefData.class);
+        x.alias("aotdDem", AoTDMarketDemand.class);
+        x.alias("aotdDemData", AoTDMarketDemandData.class);
+        x.alias("aotdComData", AoTDCommodityMarketData.class);
+        x.alias("aotdIndState", AoTDIndustryData.AoTDIndustryState.class);
+        x.alias("aotdCargoQty", AoTDEconomyFleetAssigmentAI.AoTDCargoQuantityData.class);
+    }
+
+    @Override
     public void beforeGameSave() {
         afterSaveState = false;
         try {
             AoTDGlobalEconomyCoordinator.flushDeliveredTimeForBoundary(AoTDGlobalEconomyCoordinator.BOUNDARY_SAVE);
+            // Legacy markets may have no surviving commodity to trigger migration on first use.
+            AoTDAvailableStat.upgradeSavedModifiers(Global.getSector().getEconomy().getMarketsCopy());
             super.beforeGameSave();
         } catch (RuntimeException | Error ex) {
             afterSaveState = true;
